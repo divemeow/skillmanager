@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  web:
+    name: web
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit and component tests
+        run: npm run test
+      - name: Production build
+        run: npm run build
+      - name: Bundle budget (entry JS <= 250 KB gzip)
+        run: npm run size
+      - name: No-bat launch chain audit
+        run: npm run check:dist
+
+  rust:
+    name: rust
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Format check
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - name: Clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Scan benchmark (500 packs / 1000 skills)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --release bench_scan_500 -- --ignored --nocapture
+
+  bundle:
+    name: bundle
+    needs: [web, rust]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - run: npm ci
+      - name: Build Tauri installer and exe
+        run: npm run tauri build
+      - name: Build portable artifact
+        run: npm run package:portable
+      - name: Verify release chain and version consistency
+        run: npm run verify:release
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: skillmanager-windows-x64
+          if-no-files-found: error
+          path: |
+            release/portable/*.zip
+            release/portable/SHA256SUMS.txt
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/skillmanager.exe
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [web, rust, bundle]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all jobs to succeed
+        run: |
+          if [ "${{ needs.web.result }}" != "success" ] || [ "${{ needs.rust.result }}" != "success" ] || [ "${{ needs.bundle.result }}" != "success" ]; then
+            echo "One or more required jobs failed."
+            exit 1
+          fi
+          echo "All required jobs succeeded."

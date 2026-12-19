@@ -40,3 +40,9 @@ Desktop.ini
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Tauri generated schemas
+src-tauri/gen/
+
+# local cargo mirror config (not part of the repository)
+.cargo/

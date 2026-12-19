@@ -165,7 +165,7 @@ packs_fts USING fts5(pack_slug UNINDEXED, name, summary, keywords, content, toke
 - 指纹 `fingerprint`：按 pack 内所有未被忽略文件的 `(相对路径, mtime_ns, size)` 排序后哈希（SHA-256 前 16 字节 hex）。指纹一致 → 跳过该 pack 的解析/审计/写库。**这是 mtime 增量更新的判定依据。**
 - 文件计数：`files` 为该技能目录下所有文件数（含 SKILL.md）；`chars` 为 SKILL.md 字符数。
 - 脚本：扩展名 `.py .sh .ps1 .js .ts .mjs .cjs .cmd .bat .rb .pl .php .lua .exe`；`executable` = Unix 可执行位（Unix）或扩展名属于 `.exe .cmd .bat .ps1 .sh` 或带 shebang（Windows）；读取前 512 KiB 做审计并提取 shebang；二进制文件只做字面量扫描。
-- 审计：见 §4.5；每个 pack 最多存 200 条 findings（按严重度降序取前 200，计数仍反映全部）与 500 条 scripts（超出按风险降序取前 500）；`skill_id` 按文件最长目录前缀归属，SKILL.md 归属其所在技能。
+- 审计：见 §4.5；DB 保存全部 findings 与 scripts（findings 受每 `(rule_id, file)` 最多 8 条限制）；`get_pack_detail` 的 IPC 返回最多 200 条 findings / 500 条 scripts（按严重度/风险降序，`finding_total`/`script_total` 与 `*_truncated` 反映全量），`finding_counts` 按全部 findings 统计；`skill_id` 按文件最长目录前缀归属，SKILL.md 归属其所在技能。
 - 写库：单写事务批量 upsert；删除磁盘上已消失的 pack/skill/script/finding；保留 `mounts` 中仍存在的 pack，清理失效项；重建该批次的 `packs_fts`。
 - 事件：`scan:started {mode,total_packs}` → 每完成一个 pack 发 `scan:progress {done,total,current,updated_packs}`（可节流至 ≥50ms）→ `scan:complete {mode,total_packs,updated_packs,total_skills,duration_ms}` 或 `scan:error {message}`。
 - 触发：启动后一次 `incremental` 扫描；`notify` 递归监听 `vault/_packs`，事件去抖 500ms 后触发 `incremental`；用户点「重新扫描」触发 `full` 扫描（忽略指纹）。同一时刻只允许一个扫描任务；重复请求返回 `started:false`。
@@ -221,7 +221,7 @@ packs_fts USING fts5(pack_slug UNINDEXED, name, summary, keywords, content, toke
 | `OBFUSCATED_PAYLOAD` | 混淆载荷迹象 | 连续 base64/hex 长度 ≥ 400、`String.fromCharCode(` 链、`base64 -d` 管道 | medium | 脚本/文本 |
 | `NETWORK_EGRESS` | 外部网络访问 | `https?://`（排除 `localhost`/`127.0.0.1`/`github.com` 文档链接仅计数？不排除）、`requests\.(get\|post)`、`fetch(`、`Invoke-WebRequest`、`urllib\.request` | low | 脚本/文本 |
 
-- 每个 `(rule_id, file)` 最多记录 8 条，避免刷屏；单 pack 总上限 200 条。
+- 每个 `(rule_id, file)` 最多记录 8 条，避免刷屏；DB 保存全部发现，IPC 详情返回按严重度降序的前 200 条（计数覆盖全部）。
 - `excerpt`：对应行去首尾空白、截断 180 字符；命中 `SECRET_LITERAL` 时只保留前 6 字符 + `…[redacted]`。
 - 严重度权重：`info=0, low=1, medium=3, high=8, critical=15`；`risk_score = min(100, Σ权重)`（按去重后的存储 findings 计）；`risk_level` = 最高严重度，无发现为 `none`。
 
@@ -392,10 +392,10 @@ SKILLMANAGER_TRACE_FILE="$env:TEMP\sm-startup.jsonl" node scripts/measure-startu
 
 判定：
 
-- 产出 `src-tauri/target/release/skillmanager.exe`、`src-tauri/target/release/bundle/nsis/SkillManager_1.0.0_x64-setup.exe`、`release/portable/SkillManager_1.0.0_x64-portable.exe`（`scripts/package-portable.mjs` 复制）；
-- `verify-release.mjs` 验证：版本号在 `package.json` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` 一致为 `1.0.0`；tauri 配置无 `externalBin`、无 `.bat/.cmd/.ps1` 资源；便携产物存在且可读；打印 `RELEASE_CHAIN_OK`；
+- 产出 `src-tauri/target/release/skillmanager.exe`、`src-tauri/target/release/bundle/nsis/SkillManager_1.0.0_x64-setup.exe`、`release/portable/SkillManager_1.0.0_x64-portable.zip`（解压后目录含 `skillmanager.exe` 与 `WebView2Loader.dll`；GNU 工具链的 WebView2 loader 为动态库，二者必须同目录，`scripts/package-portable.mjs` 负责打包）；
+- `verify-release.mjs` 验证：版本号在 `package.json` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` 一致为 `1.0.0`；tauri 配置无 `externalBin`、无 `.bat/.cmd/.ps1` 资源；便携 zip、目录内 exe 与 `WebView2Loader.dll`、NSIS 安装器存在且可读；打印 `RELEASE_CHAIN_OK`；
 - 冷启动 trace 中位数 `ready_ms` ≤ 800 ms；
-- 干净目录（仅复制便携 exe，不提供 `.bat`/Python/Node）启动成功并进入主界面，`bootstrap` 返回真实 workspace 数据。
+- 干净目录（解压便携 zip，仅含 `skillmanager.exe` + `WebView2Loader.dll`，不提供 `.bat`/Python/Node）启动成功并进入主界面，`bootstrap` 返回真实 workspace 数据。
 
 ### 8.4 UI 基准与端到端
 
@@ -466,3 +466,5 @@ npm run bench:ui
 | 日期 | 版本 | 说明 |
 |---|---|---|
 | 2026-12-19 | 1.0.0 | 初版锁定；依据 `DIAGNOSIS.md` 决策 D1–D8 |
+| 2026-12-19 | 1.0.0 | 修订 §4.3.2/§4.5：DB 保存全部 findings/scripts，IPC 返回截断为 200/500，使 `finding_counts`/`finding_total` 反映全量并与 UI 一致 |
+| 2026-12-19 | 1.0.0 | 修订 §8.3：Windows GNU 工具链下 Tauri 的动态 `WebView2Loader.dll` 需与 exe 同目录（已实测缺 DLL 无法启动）；便携版改为 zip 分发（含 `skillmanager.exe` + `WebView2Loader.dll`），NSIS 安装器自动包含二者；目标与「用户双击应用、不依赖 bat」不变 |
