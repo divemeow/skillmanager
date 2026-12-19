@@ -76,6 +76,8 @@ jobs:
           workspaces: src-tauri -> target
       - run: npm ci
       - name: Build Tauri installer and exe
+        env:
+          SKILLMANAGER_UPDATE_REPO: ${{ github.repository }}
         run: npm run tauri build
       - name: Build portable artifact
         run: npm run package:portable

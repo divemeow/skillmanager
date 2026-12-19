@@ -61,4 +61,4 @@ npm run tauri dev
 
 ## 提交许可
 
-提交贡献即表示你同意以 MIT License 授权你的贡献，并确认你拥有提交该内容的权利。
+提交贡献即表示你同意以 **MIT OR Apache-2.0** 双协议授权你的贡献（由接收方任选其一），并确认你拥有提交该内容的权利。详见 [`LICENSE-MIT`](LICENSE-MIT) 与 [`LICENSE-APACHE`](LICENSE-APACHE)。

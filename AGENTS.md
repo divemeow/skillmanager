@@ -7,6 +7,8 @@
 **SkillManager V1.1.0** 是一个 Windows 桌面应用：用一个原生窗口管理本地 AI Agent 技能（`vault/_packs/<slug>/…/SKILL.md`）。顶层目录是「技能」，其内部任意层级的 `SKILL.md` 是「子技能」（数据库/命令内部仍沿用 `packs` 等历史命名，用户可见文案一律用「技能 / 子技能」）。每个顶层技能在目标目录只创建一条目录联接，可同时挂载到顶栏多选的多个智能体目标；并提供只读探查、内置/重复跳过、依赖探测、分类与资料编辑、技能安装/更新、应用自更新与启发式安全审计。
 
 - **唯一真理源**：`SPEC.md`（条款编号如 §4.4、§6.2；V1.1.0 增量规格见 §13，冲突时以 §13 为准）。代码是生成物。
+- **AI 辅助声明**：本项目代码由 AI 辅助生成（DeepSeek V4.1 Flash 1214 + Claude 客户端 / Claude Code），并经维护者审阅、测试与验证；详见 `README.md`。
+- **开源协议**：MIT OR Apache-2.0 双协议（`LICENSE-MIT`、`LICENSE-APACHE`），`package.json` / `Cargo.toml` 的 `license` 字段同步保持一致。
 - **历史诊断**：`DIAGNOSIS.md` 解释了为什么重写、为什么这样分层。
 - **旧版归档**：`_archive/legacy-v0.1.8/` 收纳 `SkillManager_V0.1.8/`、`历史版本/`、`启动.bat`、`当前版本.md`、`变更记录.md`；`_archive/vault-backups/` 收纳旧 `vault/_packs/*.bak`。`_archive/`、`vault/`、`_deps/` 均被 `.gitignore` 排除，不参与构建与发布；`_deps/` 仅作为运行环境依赖探测来源保留。
 
@@ -100,7 +102,7 @@ npm run tauri dev          # 开发运行（无 Tauri 时可用 npm run dev 在�
 ```
 .
 ├─ SPEC.md / DIAGNOSIS.md / README.md / AGENTS.md / CHANGELOG.md
-├─ LICENSE / CONTRIBUTING.md / CODE_OF_CONDUCT.md / SECURITY.md / .gitignore
+├─ LICENSE-MIT / LICENSE-APACHE / CONTRIBUTING.md / CODE_OF_CONDUCT.md / SECURITY.md / .gitignore
 ├─ package.json / package-lock.json / tsconfig.json / vite.config.ts / eslint.config.js / index.html
 ├─ public/theme-init.js                  # 首帧前应用主题，防闪烁（CSP 允许的 self 脚本）
 ├─ src/

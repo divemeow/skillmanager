@@ -8,7 +8,9 @@
 - 顶栏可同时多选多个智能体目标，一次把技能挂到所选全部目标；遇到内置或已有同名技能自动跳过并提示
 - 不捆绑 Python / Node 运行时：优先探测本机已有依赖（包括旧版 `_deps/`），缺失时给出官方安装指引
 - 支持从文件夹 / ZIP 安装技能、按官方 GitHub 来源检查/更新技能、应用自更新（默认关闭，空闲时检查）
-- 许可证：[MIT](LICENSE)（SPDX: `MIT`） · 平台：Windows 10/11 x64 · 版本：`1.1.0`
+- 许可证：[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)（SPDX: `MIT OR Apache-2.0`） · 平台：Windows 10/11 x64 · 版本：`1.1.0`
+- GitHub 仓库：<https://github.com/Dn8U6blymm/skillmanager>
+- **AI 辅助声明**：本项目代码由 AI 辅助生成（DeepSeek V4.1 Flash 1214 + Claude 客户端 / Claude Code），并经维护者审阅、测试与验证；详见文末「AI 辅助声明」。
 
 ![SkillManager V1.1.0 主界面：顶栏多选挂载目标、左侧虚拟化技能列表、右侧概览与依赖卡片](docs/screenshots/app.png)
 
@@ -157,7 +159,7 @@ npm run dev   # http://127.0.0.1:1420
 | 真实库首次全量扫描（96 技能 / 3,257 子技能） | 记录基线，≤ 8 s | **2,412 ms**（后台执行，不阻塞界面） |
 | 真实库无变化增量扫描 | ≤ 800 ms | **678 ms**（updated_packs=0） |
 | 冷启动到主窗口可交互（缓存态，5 次中位数，data 位于 exe 同目录） | ≤ 800 ms | **511.5 ms**（最大 517.5 ms；墙钟中位数 538.6 ms） |
-| 首次启动（空库导入旧元数据并触发首扫，不计入冷启动） | — | 约 1.3–1.4 s 进入可交互（含首次依赖探测） |
+| 首次启动（空库导入旧元数据并触发首扫，不计入冷启动） | — | 约 1.3–2.0 s 进入可交互（含首次依赖探测） |
 
 > 完整命令与输出见下方「验收记录」；所有数字以可复现命令为准，不用营销性描述替代测量。
 
@@ -196,6 +198,8 @@ npm run verify:release
 - `src-tauri/target/release/skillmanager.exe`
 - `src-tauri/target/release/bundle/nsis/SkillManager_1.1.0_x64-setup.exe`
 - `release/portable/SkillManager_1.1.0_x64-portable.zip`（解压得到 `skillmanager.exe` + `WebView2Loader.dll` + `README-PORTABLE.txt` 三个散文件）与 `release/portable/SHA256SUMS.txt`
+
+> 发布构建可通过编译期环境变量 `SKILLMANAGER_UPDATE_REPO` 写入应用默认更新源（GitHub Actions 使用 `${{ github.repository }}`）；当前仓库发布的 Windows 构建默认指向 `Dn8U6blymm/skillmanager`，用户仍可在「设置 → 应用更新」中修改。
 
 冷启动、真实应用 E2E 与 UI 基准：
 
@@ -267,8 +271,8 @@ UI_BENCH_OK rows_mounted_max=22 avg_fps=59.0 p95_frame_ms=16.8 long_tasks=0 (tim
 ```text
 # npm run tauri build && npm run package:portable && npm run verify:release
 skillmanager.exe                          11,992,064 bytes
-SkillManager_1.1.0_x64-setup.exe          6,090,102 bytes (NSIS，自动包含 WebView2Loader.dll)
-SkillManager_1.1.0_x64-portable.zip       5,385,733 bytes (exe + WebView2Loader.dll + README-PORTABLE.txt)
+SkillManager_1.1.0_x64-setup.exe          6,089,871 bytes (NSIS，自动包含 WebView2Loader.dll)
+SkillManager_1.1.0_x64-portable.zip       5,385,740 bytes (exe + WebView2Loader.dll + README-PORTABLE.txt)
 RELEASE_CHAIN_OK version=1.1.0 ... dynamic_webview2_loader=true installer=...\SkillManager_1.1.0_x64-setup.exe
 ```
 
@@ -308,6 +312,17 @@ RELEASE_CHAIN_OK version=1.1.0 ... dynamic_webview2_loader=true installer=...\Sk
 
 随包捆绑或自动安装 Python/Node 运行时、技能脚本执行、语义/向量检索、内置 LLM API Key 或自动上传技能内容、macOS/Linux 官方支持。理由与后续路径见 `SPEC.md §3`、`§10` 与 `§13`。
 
+## AI 辅助声明
+
+本项目代码由 **AI 辅助生成**，主要使用的模型与工具为：
+
+- **DeepSeek V4.1 Flash 1214**
+- **Claude**（Claude 客户端 / Claude Code）
+
+AI 生成的代码与文档均经维护者审阅，并通过项目内的自动化测试、构建、基准与真实应用端到端验证（见「验收记录」）；维护者对最终提交与发布产物负责。技能内容（`SKILL.md`、脚本等）仍视为不可信数据，启发式安全审计不构成安全保证。
+
 ## License
 
-[MIT](LICENSE) © 2026 SkillManager Contributors
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option（SPDX: `MIT OR Apache-2.0`）。
+
+© 2026 SkillManager Contributors
