@@ -364,12 +364,23 @@ export interface DependencyInput {
   reason: string;
 }
 
+export interface SkillMetadataInput {
+  name?: string | null;
+  description?: string | null;
+  version?: string | null;
+  license?: string | null;
+  sourceUrl?: string | null;
+  branch?: string | null;
+  subpath?: string | null;
+}
+
 export interface SkillProfileInput {
   slug: string;
   category: string;
   suitableAgents: string[];
   suitableModels: string[];
   dependencies: DependencyInput[];
+  metadata?: SkillMetadataInput | null;
 }
 
 export interface SkillProfileResult {
@@ -381,10 +392,24 @@ export interface SkillProfileResult {
 }
 
 export interface InstallInput {
-  kind: "folder" | "zip" | string;
+  kind: "folder" | "zip" | "github" | string;
   path: string;
   slug?: string | null;
   category?: string | null;
+}
+
+export interface InstallBatchInput {
+  inputs: InstallInput[];
+}
+
+export interface InstallFailure {
+  source: string;
+  error: AppError;
+}
+
+export interface InstallBatchResult {
+  succeeded: InstallResult[];
+  failed: InstallFailure[];
 }
 
 export interface InstallResult {
@@ -392,6 +417,38 @@ export interface InstallResult {
   name: string;
   subSkills: number;
   category: string;
+}
+
+export interface MetadataImportInput {
+  json: string;
+}
+
+export interface MetadataImportFailure {
+  slug: string;
+  error: AppError;
+}
+
+export interface MetadataImportResult {
+  succeeded: string[];
+  failed: MetadataImportFailure[];
+}
+
+export interface SourceProbeInput {
+  url: string;
+  branch?: string | null;
+  subpath?: string | null;
+}
+
+export interface SourceProbeResult {
+  repo: string;
+  url: string;
+  owner: string;
+  repoSlug: string;
+  branch: string;
+  subpath: string;
+  description: string;
+  license: string;
+  message: string;
 }
 
 export interface ProbedSkill {

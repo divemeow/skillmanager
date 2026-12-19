@@ -1,5 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  Braces,
   FolderOpen,
   Minus,
   PackagePlus,
@@ -35,6 +36,7 @@ export function TitleBar() {
   const appUpdate = useAppStore((s) => s.appUpdate);
   const rescan = useAppStore((s) => s.rescan);
   const openImport = useAppStore((s) => s.openImport);
+  const openMetadataImport = useAppStore((s) => s.openMetadataImport);
   const openSettings = useAppStore((s) => s.openSettings);
 
   const scanning = scan.state === "scanning";
@@ -182,6 +184,18 @@ export function TitleBar() {
                 <PackagePlus className="size-3.5" aria-hidden="true" />
                 安装技能
               </Button>
+              <Tip label="批量导入 AI 生成的元数据 JSON 或复制提示词模板" side="bottom">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1.5 px-2.5 text-xs"
+                  onClick={openMetadataImport}
+                  aria-label="批量元数据"
+                >
+                  <Braces className="size-3.5" aria-hidden="true" />
+                  批量元数据
+                </Button>
+              </Tip>
             </>
           )}
 

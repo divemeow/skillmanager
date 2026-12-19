@@ -1,9 +1,9 @@
-# SkillManager V1.1.0 规格说明书（SPEC）
+# SkillManager V1.2.0 规格说明书（SPEC）
 
-> 状态：V1.1.0 增量已锁定（V1.0.0 基线 + §13 增补）  
+> 状态：V1.2.0 增量已锁定（V1.0.0 基线 + §13 / §14 增补）  
 > 生效日期：2026-12-20（V1.0.0 基线 2026-12-19）  
 > 规格地位：**文档即源码。SPEC 是唯一真实数据源。** 任何实现必须先能追溯到本文件中的条款；实现需要偏离时，先修改本 SPEC、写明理由与影响，再改代码。  
-> **优先级：§13 是 V1.1.0 的增量规格，与前文 §1–§11 冲突时一律以 §13 为准。**  
+> **优先级：§14 是 V1.2.0 的增量规格，与前文（含 §13）冲突时一律以 §14 为准；§13 仍优先于 §1–§11。**  
 > 诊断依据：`DIAGNOSIS.md`（阶段 0 输出）
 
 ---
@@ -470,6 +470,7 @@ npm run bench:ui
 | 2026-12-19 | 1.0.0 | 修订 §4.3.2/§4.5：DB 保存全部 findings/scripts，IPC 返回截断为 200/500，使 `finding_counts`/`finding_total` 反映全量并与 UI 一致 |
 | 2026-12-19 | 1.0.0 | 修订 §8.3：Windows GNU 工具链下 Tauri 的动态 `WebView2Loader.dll` 需与 exe 同目录（已实测缺 DLL 无法启动）；便携版改为 zip 分发（含 `skillmanager.exe` + `WebView2Loader.dll`），NSIS 安装器自动包含二者；目标与「用户双击应用、不依赖 bat」不变 |
 | 2026-12-20 | 1.1.0 | 新增 §13（优先级最高）：数据驻留安装目录并迁移旧 AppData DB；去掉「技能包」概念、单目录挂载与子技能折叠树；顶栏多选目标与设置界面；只读探查/内置与重复检测；运行环境依赖探测与安装指引；分类体系/适用标签/资料与依赖编辑；文件夹/ZIP 安装技能；技能来源更新；应用自更新（默认关闭、空闲检查、不拖慢启动）；工作目录归档整理与 v1.1.0 发布 |
+| 2026-12-20 | 1.2.0 | 新增 §14（优先级最高）：ZIP 多选与批量安装（`install_skills_batch`）；技能元数据/官方链接编辑与 schema v3 回填；批量元数据 JSON 导入与 AI 提示词；GitHub 仓库链接安装（`kind=github`）；从 GitHub 链接探查仓库级基础元数据；v1.2.0 发布与自更新验证 |
 
 ---
 
@@ -598,3 +599,52 @@ npm run bench:ui
 - 既有 §8.1–§8.4 继续通过；Rust 测试需覆盖：v1→v2 schema 迁移、单目录挂载与旧子技能链接清理、重复/内置跳过（同名冲突与内容一致）、依赖探测（Python `_deps` 路径与缺失状态）、分类器、元数据编辑持久化、zip 导入安全（zip-slip 拒绝）、版本比较/更新资产选择。
 - 新增 `cargo test --release bench_real_scan`（真实库增量 ≤800ms）继续达标；冷启动中位数仍 ≤800ms（数据目录迁移到安装目录后重测）。
 - `npm run e2e:real` 更新为验证：数据目录位于隔离目录 `<exe_dir>/data`（使用非 mock exe）、顶栏多选目标（同时挂载到 2 个隔离目标且每个目标只有一条顶层联接）、Codex 内置/Claude 已有同名技能的跳过提示、探查面板只读列出 Codex `.system`、依赖卡片显示 `python-docx` 已具备（来自旧 `_deps/runtime/python.exe`）、子技能树默认折叠、设置页开关与数据目录显示、以及生成新截图。
+
+---
+
+## 14. V1.2.0 增量规格（2026-12-20，优先级最高）
+
+> 需求来源：用户使用 ZIP/文件夹安装后的反馈。目标：解决 ZIP 不能多选、安装后元数据/官方链接空白且无法编辑的问题，增加可批量导入的元数据格式与 AI 提示词，支持从 GitHub 仓库链接直接安装并探查基础仓库元数据。
+
+### 14.1 ZIP 多选与批量安装
+
+- **`InstallInput.kind`** 扩展为 `folder | zip | github`；`InstallInput` 仍为 `{ kind, path, slug?, category? }`。
+- **`install_skills_batch` 命令**：入参 `{ inputs: [InstallInput] }`，返回 `InstallBatchResult { succeeded: [InstallResult], failed: [{ source, error: AppError }] }`。逐项准备与安装，同名冲突、无效 ZIP、缺少 `SKILL.md` 等仅使该条目失败，不影响同批其它条目；准备阶段（含 GitHub 下载）不持有核心数据库锁；所有成功目录放置后只做一次扫描、`apply_scan` 与 `reconcile_mounts`。
+- **前端「安装技能」Dialog**：
+  - 来源类型三选一：本地文件夹 / ZIP 压缩包 / GitHub 链接。
+  - ZIP 系统文件选择框 `multiple: true`，可一次选择多个 `.zip`；路径输入改为多行文本，每行一个路径（自动去重、去除首尾引号）。
+  - 多个来源时隐藏可选目录名（自动按各来源 SKILL.md name / ZIP 文件名 / GitHub 仓库或子目录名生成），分类对所有同批技能生效；按钮显示「安装 N 个技能」；结果 Dialog 内逐条列出成功 slug 与失败来源+错误信息，全部成功才自动关闭；部分失败保持打开以便查看/修正。
+  - 单个来源仍走 `install_skill` 单条命令并兼容 V1.1 行为。
+- **安全与限制**：沿用 §13.7 的 zip-slip 拒绝、200 MB / 20,000 文件上限与 staging 清理；批内任一准备失败时清理其 staging，不留下半成品。
+
+### 14.2 元数据与官方链接编辑
+
+- **`update_skill_profile` 入参**新增可选 `metadata: { name?, description?, version?, license?, sourceUrl?, branch?, subpath? }`（camelCase，全部字段可省略，旧客户端兼容）：
+  - `name` 非空 ≤120 字；`description` ≤4000 字；`version` ≤80 字；`license` ≤120 字；均可显式传空字符串以清空描述/版本/许可；`name` 不允许清空。
+  - `sourceUrl` 接受 `http/https` 链接；若为 GitHub 仓库链接（支持省略协议、`.git` 后缀、`/tree/<branch>/<subpath>`），解析为 `owner/repo_slug/branch/subpath` 并规范化 `url=https://github.com/owner/repo`、`repo=owner/repo`；普通官网链接只写入 `url` 与 `repo`，清空 GitHub 更新字段；显式传空 `sourceUrl` 清空全部来源字段。`branch`/`subpath` 在无 `/tree/` 的 GitHub 链接时作为提示使用；非法 URL、含凭据、越界子目录或非法分支返回 `INVALID_ARGUMENT`，不修改数据。
+  - 保存后重建该技能 FTS；扫描不会覆盖元数据字段（`apply_scan` 冲突更新不触碰 name/description/version/license/repo/url/owner/repo_slug/branch/subpath）。
+- **Schema v3**：`SCHEMA_VERSION=3`。打开旧库时原地迁移（v1→v3 / v2→v3）：在 v2 迁移基础上，把 `description/version/license` 为空的 packs 从对应 `skills` 行（优先根技能 `rel_dir='.'`）回填；新扫描的 pack 也使用根技能的 description/version/license 初始化。用户手动编辑/清空后不会被扫描重新填入。
+- **UI**：`EditProfileDialog` 新增「官方元数据与来源」区：官方链接（带「从链接探查」按钮）、分支、子目录、官方描述、版本、许可协议与显示名称；保存即写入上述字段。概览「来源与更新」区在无来源时提供「填写官方链接」「从 GitHub 链接或本地安装技能」入口；有来源时提供「编辑来源」按钮。
+- **从链接探查基础元数据**：命令 `probe_source_metadata({ url, branch?, subpath? }) -> SourceProbeResult`。仅接受 GitHub 仓库链接，调用 `GET https://api.github.com/repos/{owner}/{repo}`（8s 连接 / 12s 读取，UA `SkillManager/{version}`，不持数据库锁），返回 `{ repo, url, owner, repoSlug, branch, subpath, description, license, message }`：描述取仓库 description、许可取 SPDX（`NOASSERTION` 视为空）、分支在未指定时取 `default_branch`；API 返回 403/429 时自动回退请求 `https://github.com/{owner}/{repo}` 页面并解析 meta description、`defaultBranch` 与 `license.spdxId`；页面也无法解析时返回限流提示。404 → 仓库不存在或私有。前端仅用非空结果填入描述/许可/链接/分支/子目录，由用户确认后保存。**不**自动生成中文概述或适用标签——这些仍由人工或 AI 提示词生成，避免不可控的自动推断。
+- **GitHub 链接安装**：`kind=github`，`path` 为仓库链接或 `/tree/<branch>/<subpath>` 链接（由 `sources::parse_github_url` 严格校验 host 仅为 github.com/www.github.com、owner/repo 字符集、拒绝凭据与 `..`）。未指定分支时先用 GitHub Atom 探测 `main/master`，失败时读取仓库 API 的 `default_branch` 再重试；从 `https://codeload.github.com/{owner}/{repo}/zip/refs/heads/{branch}` 下载（≤150MB）到 staging，剥离 ZIP 第一层并按 subpath 过滤（复用 zip-slip 与大小/文件数校验）；slug 优先级：入参 → 根 `SKILL.md` name（多技能合集无根 SKILL.md 时跳过）→ 子目录末段/仓库名；安装后写入 `repo/url/owner/repo_slug/branch/subpath`，并保存一条 `pack_updates` 基线（`status=up_to_date`，`remote_sha` 为安装时提交），使后续「检查更新」可直接判断是否有新提交。安装的网络准备阶段不持有核心数据库锁。
+
+### 14.3 批量元数据导入与 AI 提示词
+
+- **命令 `import_skill_metadata({ json }) -> MetadataImportResult { succeeded: [slug], failed: [{ slug, error }] }`**：
+  - JSON 顶层支持对象数组、单个对象，或 `{ "skills": [...] }` / `{ "items": [...] }` / `{ "metadata": [...] }`；空输入、空数组或非对象/数组返回 `INVALID_ARGUMENT`；JSON 文本 ≤2 MB。
+  - 每个条目字段（camelCase；`sourceUrl` 兼容 `source_url/url/repo_url/link`）：`slug` 必填（精确匹配 `packs.slug`），可选 `name, summary, description, version, license, category, suitableAgents, suitableModels, dependencies, sourceUrl, branch, subpath`。
+  - **补丁语义**：只更新提供的字段，未提供或空字符串的文本字段保持原值；`summary` 非空时写入并置 `summary_source='manual'` 与更新时间；`category` 写入并置 `category_source='manual'`；`suitableAgents/suitableModels` 各自提供时覆盖并置 `profile_source='manual'`；`dependencies` 提供时整体替换依赖（目标必须存在、非自身、kind∈{hard,soft}，`source='manual'`）；`sourceUrl` 按 §14.2 解析规则写入，`branch/subpath` 单独提供时规范化后写入；校验失败/未知 slug 仅记录该条目失败不影响其它条目；成功条目提交后重建 FTS。
+  - 前端顶栏新增「批量元数据」按钮（懒加载 `MetadataImportDialog`）：可复制 AI 元数据提示词、读取 `.json` 文件（命令 `read_metadata_file({ path })`，绝对路径、文件、≤2MB）、粘贴 JSON、查看提示词模板、导入并展示成功/失败明细。概览单技能「复制 AI 补全提示词」同步输出可直接用于该导入框的 JSON 字段（含固定 slug）。
+- **AI 提示词模板**：前端 `buildMetadataBatchPrompt(packs, selectedSlugs?)` 生成，提示词要求 AI 只输出合法 JSON 数组（或 `{"skills":[...]}`），列出字段说明与规则（slug 必填且匹配已安装目录名；只填可确认内容；依赖只能引用现有 slug；summary 150–250 字简体中文；标签最多各 6 个；可带 sourceUrl/branch/subpath），并附带当前已安装技能列表（有选中技能时只列选中项，否则最多列 300 个）。`README.md` 提供同一模板的静态版本与示例。
+- **Mock/测试**：`src/lib/mock.ts` 实现新命令以支持 `npm run verify:web` 与 UI 预览（不进入生产构建）。
+
+### 14.4 网络代理兼容
+
+- `updates.rs::http_agent` 在所有 GitHub 请求（Atom、Releases API、codeload 下载、仓库信息/页面探查、GitHub 链接安装、应用更新下载）前自动解析代理：优先环境变量 `HTTPS_PROXY/https_proxy/ALL_PROXY/all_proxy/HTTP_PROXY/http_proxy`，否则在 Windows 上读取 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` 的 `ProxyEnable`/`ProxyServer`（支持 `host:port` 与 `http=...;https=...` 形式）；仅接受 http/https 代理 URL，不记录代理地址或凭据。代理不可用或未配置时保持直连。
+
+### 14.4.1 V1.2.0 验收
+
+- `npm run verify:web` 通过（含新增 store 测试：元数据编辑与清空链接、批量元数据导入隔离失败、批量 ZIP/GitHub 安装部分失败；6 个懒加载 chunk 且生产包无 Mock）。
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` 通过（新增 sources URL 解析、批量 ZIP 安装与 frontmatter 元数据初始化、GitHub 链接校验、元数据/来源编辑、批量元数据导入、v2→v3 回填、迁移测试）。
+- 版本号三处一致为 `1.2.0`；`CHANGELOG.md` 增加 `1.2.0 - 2026-12-20`；Git 标签 `v1.2.0`；GitHub Release v1.2.0 含 NSIS 安装器、便携 zip 与 SHA256SUMS。
+- 真实更新验证：在已安装的 `D:\APP\SkillManager`（v1.1.0）上通过应用内「设置 → 应用更新」检查到 v1.2.0、下载安装器并执行自动更新，验证更新后版本为 1.2.0 且 `data/` 数据保留。

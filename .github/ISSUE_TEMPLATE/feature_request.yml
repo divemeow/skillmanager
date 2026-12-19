@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         本项目遵循「文档即源码」：新能力通常需要先增补 `SPEC.md`，再实现。
-        请先阅读 SPEC §13 与 §3 非目标（随包捆绑或自动安装运行时、技能脚本执行、语义检索、macOS/Linux 官方支持等目前明确不在 V1.1.0 内）。
+        请先阅读 SPEC §14 与 §3 非目标（随包捆绑或自动安装运行时、技能脚本执行、语义检索、macOS/Linux 官方支持等目前明确不在 V1.2.0 内）。
   - type: textarea
     id: problem
     attributes:

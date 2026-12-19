@@ -2,6 +2,36 @@
 
 所有重要变更记录在此文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## 1.2.0 - 2026-12-20
+
+依据 `SPEC.md §14` 的增量规格：ZIP 多选与批量安装、元数据/官方链接编辑、批量元数据导入与 AI 提示词、GitHub 仓库链接安装和基础元数据探查。
+
+### Added
+
+- **ZIP 多选与批量安装**：新增 `install_skills_batch` 命令与 `InstallBatchResult { succeeded, failed }`；`ImportSkillDialog` 的 ZIP 来源使用系统多选文件框（也支持每行一个路径），逐个安装并列出成功/失败明细，单个失败不影响其它技能；准备阶段不持有核心数据库锁，全部放置后只扫描一次。
+- **GitHub 仓库链接安装**：`InstallInput.kind` 支持 `github`；前端「安装技能 → GitHub 链接」支持多行仓库链接与 `/tree/<分支>/<子目录>` 链接；后端 `sources.rs` 严格校验链接（仅 github.com、拒绝凭据/`..`/非法 owner/repo），通过 GitHub Atom/仓库 API 解析分支、codeload 下载（≤150 MB）、复用 zip-slip 与体积/文件数限制；安装后自动写入 `repo/url/owner/repo_slug/branch/subpath` 并保存 `pack_updates` 基线，支持后续检查更新。
+- **元数据与官方链接编辑**：`update_skill_profile` 支持可选 `metadata`（`name/description/version/license/sourceUrl/branch/subpath`）；校验并规范化 GitHub/普通官网链接，支持清空；`EditProfileDialog` 新增官方元数据与来源区；概览「来源与更新」增加「编辑来源」「填写官方链接」「从 GitHub 链接或本地安装技能」入口。
+- **从 GitHub 链接探查基础元数据**：新增 `probe_source_metadata` 命令与「从链接探查」按钮，调用 GitHub 仓库 API 获取仓库描述、SPDX 许可与默认分支并按需填入表单（只探查可核实的仓库级信息，不自动编造中文概述/标签；GitHub API 未登录限流约 60 次/小时，会给出可读错误）。
+- **批量元数据导入**：新增 `import_skill_metadata` 命令与 `MetadataImportDialog`（顶栏「批量元数据」按钮）；支持单个对象、对象数组或 `{"skills":[...]}`、粘贴或读取 `.json` 文件（`read_metadata_file`，≤2 MB）；按 `slug` 精确匹配并只更新提供的字段（含 `summary/category/suitableAgents/suitableModels/dependencies/sourceUrl` 等），未知 slug/无效条目单独报告，不影响其它条目。
+- **AI 元数据提示词**：`buildMetadataBatchPrompt` 生成批量提示词（附带当前已安装技能 slug 列表/选中项列表），`README.md` 新增静态提示词模板与用法示例；单技能「复制 AI 补全提示词」同步升级为可直接导入的 JSON 格式（含固定 `slug`、来源链接与版本/许可字段）。
+
+### Fixed
+
+- 修复 ZIP 安装只能选择一个文件的问题（现支持多选批量安装）。
+- 修复通过 ZIP/文件夹安装后元数据与官方链接空白且无法编辑的问题：现在元数据/官方链接可编辑并持久化，安装时可从根 `SKILL.md` 初始化官方描述/版本/许可。
+- SQLite schema 升级到 v3：从现有 `skills` 记录回填 `packs` 原本为空的 `description/version/license`；新扫描的顶层技能也以根 `SKILL.md` 初始化这些字段。
+
+### Changed
+
+- 版本号三处升级为 `1.2.0`；新增 6 个懒加载 chunk 检查（`MetadataImportDialog`）；更新 `verify-release.mjs` 版本断言、Mock 后端与测试。
+- **系统代理兼容**：所有 GitHub 请求（Atom、Releases API、仓库信息/页面探查、codeload 下载、GitHub 链接安装、应用更新下载）自动使用环境变量代理或 Windows 系统代理（Internet Settings `ProxyEnable`/`ProxyServer`），解决国内网络环境直连 GitHub 超时导致检查更新/安装/探查失败的问题。
+- Rust 新增 `sources.rs` 来源链接解析；`updates.rs` 暴露 GitHub 仓库信息读取与安全下载辅助；`commands.rs` / `lib.rs` 注册 `install_skills_batch`、`probe_source_metadata`、`import_skill_metadata`、`read_metadata_file`。
+- 隐私与文档清理保持：README 移除「为什么重写」与「从 V0.1.8 / V1.0.0 迁移」章节，历史诊断/变更路径已脱敏，发布构建继续使用中性路径避免本机用户名进入二进制。
+
+### Verified
+
+- 待发布构建后补充 `verify:web`、Rust 测试、发布产物校验与本机 `D:\APP\SkillManager` 自更新实测结果。
+
 ## 1.1.0 - 2026-12-20
 
 依据 `SPEC.md §13` 的增量规格，围绕 V1.0.0 交付后的使用反馈完成产品语义、数据驻留、挂载、探查、依赖、安装/更新与工作区整理。

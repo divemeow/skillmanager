@@ -1,6 +1,61 @@
-import type { PackDetail } from "./types";
+import type { PackDetail, PackListItem } from "./types";
 
 const MAX_EXCERPT = 6000;
+
+const CATEGORY_PROMPT_LIST =
+  "文档办公、科研学术、软件开发、前端设计、图表可视化、视频媒体、浏览器自动化、搜索调研、写作内容、营销增长、云与安全、效率方法、综合合集";
+
+export function buildMetadataBatchPrompt(
+  packs: Pick<PackListItem, "slug" | "name" | "summary" | "category">[],
+  selectedSlugs: string[] = [],
+): string {
+  const selected = new Set(selectedSlugs);
+  const chosen = selected.size > 0 ? packs.filter((pack) => selected.has(pack.slug)) : packs;
+  const listed = chosen
+    .slice(0, 300)
+    .map((pack) => {
+      const summary = pack.summary.trim().replace(/\s+/g, " ");
+      const short = summary.length > 48 ? `${summary.slice(0, 48)}…` : summary || "（暂无概述）";
+      return `- ${pack.slug} | ${pack.name} | ${short}`;
+    })
+    .join("\n");
+  const more =
+    chosen.length > 300
+      ? `\n…其余 ${chosen.length - 300} 个已安装技能未列出；请以我提供的 slug 或链接为准。`
+      : "";
+  return [
+    "你是 SkillManager 技能库的元数据编辑。请根据我提供的技能链接、仓库信息与下方已安装技能列表，为每个技能生成可直接导入 SkillManager 的元数据 JSON。",
+    '只输出一个合法 JSON 数组（或 {"skills":[...]}），不要 Markdown 代码围栏、注释或额外解释。',
+    "",
+    "每个技能对象字段：",
+    "{",
+    '  "slug": "必填：SkillManager 中 vault/_packs 下的目录名，必须与已安装技能列表一致",',
+    '  "name": "可选：技能显示名称",',
+    '  "summary": "可选：150–250 字中文概述，说明解决什么问题、适合什么场景、有哪些明显限制；不要堆砌形容词",',
+    '  "description": "可选：官方定位或原始描述",',
+    '  "version": "可选：仅填写材料中能确认的版本号",',
+    '  "license": "可选：如 MIT、Apache-2.0；无法确认时省略",',
+    `  "category": "可选：从以下 13 类选 1 个：${CATEGORY_PROMPT_LIST}",`,
+    '  "suitableAgents": ["可选：通用、claude-code、codex、cursor、gemini、kimi、workbuddy、doubao、agents、dsh、zcode"],',
+    '  "suitableModels": ["可选：通用、claude、gpt、gemini、deepseek、qwen、kimi"],',
+    '  "dependencies": [{"slug": "已安装技能的目录名", "kind": "hard 或 soft", "reason": "简要原因"}],',
+    '  "sourceUrl": "可选：GitHub 仓库链接，或带分支/子目录的 https://github.com/owner/repo/tree/<branch>/<subpath>",',
+    '  "branch": "可选：分支名；留空时应用会尝试默认 main/master",',
+    '  "subpath": "可选：技能在仓库内的相对子目录"',
+    "}",
+    "",
+    "规则：",
+    "1. 我可能会提供若干技能链接（每行一个）。请逐一分析链接对应的技能，并匹配下方已安装技能列表中的 slug（通常等于仓库名或子目录名的小写连字符形式）。若找不到匹配项，仍输出条目并给出建议 slug，同时在 name 中注明建议名称。",
+    "2. 只填写能够从链接、仓库主页或材料中确认的内容；无法确认的字段直接省略，不要编造版本、许可或依赖。",
+    "3. dependencies 只能引用下方已安装技能列表里实际存在的 slug；没有依赖时输出空数组。",
+    "4. summary 使用简体中文；suitableAgents / suitableModels 最多各 6 个标签。",
+    "5. 多个技能输出为 JSON 数组；只有一个技能时也输出只含一个对象的数组。",
+    "",
+    "当前已安装技能（slug | 名称 | 当前概述）：",
+    listed || "（当前技能库为空；请以我提供的链接为准生成条目）",
+    more,
+  ].join("\n");
+}
 
 export function buildSummaryPrompt(
   detail: PackDetail,
@@ -22,20 +77,27 @@ export function buildSummaryPrompt(
     : skillBodyMeta?.name ?? "SKILL.md";
   return [
     "你是一名严谨的技术文档编辑。请根据下面的技能资料，为 SkillManager 技能库中的这个技能生成结构化中文资料。",
-    "只输出一个合法的 JSON 对象，不要包含 Markdown 代码围栏或额外解释。",
+    "只输出一个合法的 JSON 对象，不要包含 Markdown 代码围栏或额外解释；该 JSON 可直接粘贴到 SkillManager 的「批量元数据」导入框。",
     "",
     "JSON 字段要求：",
+    `- "slug": 固定为 "${pack.slug}"（必须是 SkillManager 中的技能目录名）。`,
     '- "summary": 150–250 字的中文概述，说明它解决什么问题、适合什么场景、有哪些明显限制；不要堆砌形容词。',
-    '- "category": 从以下 13 类中选择 1 个：文档办公、科研学术、软件开发、前端设计、图表可视化、视频媒体、浏览器自动化、搜索调研、写作内容、营销增长、云与安全、效率方法、综合合集。',
+    '- "description": 可选，官方定位或原始描述；无法确认时省略。',
+    '- "version": 可选，能确认的版本号；无法确认时省略。',
+    '- "license": 可选，如 MIT、Apache-2.0；无法确认时省略。',
+    `- "category": 从以下 13 类中选择 1 个：${CATEGORY_PROMPT_LIST}。`,
     '- "suitableAgents": 适用智能体标签数组（如 codex、claude-code、cursor、gemini、kimi、workbuddy、通用），最多 6 个。',
     '- "suitableModels": 适用模型标签数组（如 gpt、claude、gemini、deepseek、通用），最多 6 个。',
     '- "dependencies": 建议的内部技能依赖数组，每项 {"slug": "目标技能目录名", "kind": "hard" 或 "soft", "reason": "简要原因"}；没有把握时返回空数组。',
+    '- "sourceUrl": 可选，GitHub 仓库链接或 /tree/<分支>/<子目录> 链接；无法确认时省略。',
     "",
     `技能名称：${pack.name}`,
     `目录 slug：${pack.slug}`,
     `官方描述：${pack.description || "（无）"}`,
     `当前版本：${pack.version || "未标注"}`,
+    `许可协议：${pack.license || "未标注"}`,
     `来源仓库：${pack.repo || "未登记"}`,
+    `官方链接：${pack.url || "未登记"}`,
     `子技能数量：${pack.skillCount}`,
     "",
     "子技能列表（节选）：",

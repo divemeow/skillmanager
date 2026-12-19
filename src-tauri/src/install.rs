@@ -10,8 +10,11 @@ use crate::agents::AgentDef;
 use crate::classify::CATEGORIES;
 use crate::error::{AppError, AppResult};
 use crate::frontmatter::parse_skill;
-use crate::models::{InstallInput, InstallResult};
+use crate::models::{
+    InstallBatchResult, InstallFailure, InstallInput, InstallResult, SkillUpdateInfo,
+};
 use crate::paths::{is_under, simplify_path, validate_mount_name, Workspace};
+use crate::sources::parse_github_url;
 
 pub const MAX_IMPORT_BYTES: u64 = 200 * 1024 * 1024;
 pub const MAX_IMPORT_FILES: usize = 20_000;
@@ -313,74 +316,214 @@ pub fn find_first_skill_md(dir: &Path) -> Option<PathBuf> {
     walk(dir, 10, &mut visited)
 }
 
-pub fn install_skill_from_source(
-    conn: &mut Connection,
-    workspace: &Workspace,
-    agents: &[AgentDef],
-    input: &InstallInput,
-) -> AppResult<InstallResult> {
+#[derive(Debug, Clone)]
+struct RootMeta {
+    description: String,
+    version: String,
+    license: String,
+}
+
+#[derive(Debug, Clone)]
+struct GithubSource {
+    repo: String,
+    url: String,
+    owner: String,
+    repo_slug: String,
+    branch: String,
+    subpath: String,
+    remote_sha: String,
+}
+
+pub struct PreparedInstall {
+    staging: PathBuf,
+    content_root: PathBuf,
+    slug: String,
+    input: InstallInput,
+    github: Option<GithubSource>,
+    root_meta: Option<RootMeta>,
+}
+
+impl PreparedInstall {
+    fn cleanup(&self) {
+        let _ = std::fs::remove_dir_all(&self.staging);
+    }
+}
+
+struct PlacedInstall {
+    target: PathBuf,
+    slug: String,
+    input: InstallInput,
+    github: Option<GithubSource>,
+    root_meta: Option<RootMeta>,
+}
+
+fn resolve_github_branch(owner: &str, repo: &str, requested: &str) -> AppResult<(String, String)> {
+    if requested.trim().is_empty() {
+        if let Ok(found) = crate::updates::fetch_remote_head(owner, repo, "") {
+            return Ok(found);
+        }
+        let info = crate::updates::fetch_github_repo_info(owner, repo)?;
+        let branch = info.default_branch.trim().to_string();
+        if branch.is_empty() {
+            return Err(AppError::io("无法确定 GitHub 仓库的默认分支"));
+        }
+        return crate::updates::fetch_remote_head(owner, repo, &branch)
+            .map_err(|err| AppError::io(format!("无法访问 GitHub 分支 {branch}：{err}")));
+    }
+    crate::updates::fetch_remote_head(owner, repo, requested)
+        .map_err(|err| AppError::io(format!("无法访问 GitHub 仓库或分支：{err}")))
+}
+
+pub fn prepare_install(workspace: &Workspace, input: &InstallInput) -> AppResult<PreparedInstall> {
     let kind = input.kind.trim().to_lowercase();
-    if !matches!(kind.as_str(), "folder" | "zip") {
-        return Err(AppError::invalid("来源类型只能是 folder 或 zip"));
+    if !matches!(kind.as_str(), "folder" | "zip" | "github") {
+        return Err(AppError::invalid("来源类型只能是 folder、zip 或 github"));
     }
     let raw_path = input.path.trim();
     if raw_path.is_empty() {
-        return Err(AppError::invalid("请选择要安装的文件夹或 ZIP 文件"));
+        return Err(AppError::invalid(
+            "请选择要安装的文件夹、ZIP 文件或输入 GitHub 仓库链接",
+        ));
     }
-    let source = PathBuf::from(raw_path);
-    if !source.is_absolute() {
-        return Err(AppError::invalid("来源路径必须是绝对路径"));
-    }
-    let source = std::fs::canonicalize(&source)
-        .map_err(|_| AppError::not_found(format!("来源不存在：{raw_path}")))?;
-    if is_under(&source, &workspace.packs_dir) || is_under(&workspace.packs_dir, &source) {
-        return Err(AppError::invalid("不能从技能库内部导入"));
-    }
-
     let staging = unique_staging_dir(workspace, "import")?;
     let content = staging.join("content");
-    let cleanup = |staging: &Path| {
-        let _ = std::fs::remove_dir_all(staging);
-    };
-    let prep_result: AppResult<PathBuf> = (|| {
+    let result: AppResult<PreparedInstall> = (|| {
+        let mut local_fallback = String::new();
+        let mut github: Option<GithubSource> = None;
+        let mut github_fallback: Option<String> = None;
         match kind.as_str() {
-            "folder" => {
-                if !source.is_dir() {
-                    return Err(AppError::invalid("选择的路径不是文件夹"));
+            "folder" | "zip" => {
+                let source = PathBuf::from(raw_path);
+                if !source.is_absolute() {
+                    return Err(AppError::invalid("来源路径必须是绝对路径"));
                 }
-                if source == workspace.packs_dir || is_under(&workspace.packs_dir, &source) {
-                    return Err(AppError::invalid("不能直接导入整个 vault/_packs 目录"));
+                let source = std::fs::canonicalize(&source)
+                    .map_err(|_| AppError::not_found(format!("来源不存在：{raw_path}")))?;
+                if is_under(&source, &workspace.packs_dir)
+                    || is_under(&workspace.packs_dir, &source)
+                {
+                    return Err(AppError::invalid("不能从技能库内部导入"));
                 }
-                copy_dir_filtered(&source, &content)?;
+                local_fallback = source
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "skill".to_string());
+                if kind == "folder" {
+                    if !source.is_dir() {
+                        return Err(AppError::invalid("选择的路径不是文件夹"));
+                    }
+                    if source == workspace.packs_dir || is_under(&workspace.packs_dir, &source) {
+                        return Err(AppError::invalid("不能直接导入整个 vault/_packs 目录"));
+                    }
+                    copy_dir_filtered(&source, &content)?;
+                } else {
+                    if !source.is_file() {
+                        return Err(AppError::invalid("选择的路径不是 ZIP 文件"));
+                    }
+                    extract_zip_filtered(
+                        &source,
+                        &content,
+                        0,
+                        None,
+                        MAX_IMPORT_BYTES,
+                        MAX_IMPORT_FILES,
+                    )?;
+                }
             }
-            "zip" => {
-                if !source.is_file() {
-                    return Err(AppError::invalid("选择的路径不是 ZIP 文件"));
-                }
-                extract_zip_filtered(
-                    &source,
+            "github" => {
+                let gh = parse_github_url(raw_path)?;
+                let (remote_sha, branch) = resolve_github_branch(&gh.owner, &gh.repo, &gh.branch)?;
+                let zip_path = staging.join("source.zip");
+                let download_url = format!(
+                    "https://codeload.github.com/{}/{}/zip/refs/heads/{}",
+                    crate::updates::encode_segment(&gh.owner),
+                    crate::updates::encode_segment(&gh.repo),
+                    crate::updates::encode_segment(&branch)
+                );
+                crate::updates::download_url_to_file(
+                    &download_url,
+                    &zip_path,
+                    crate::updates::MAX_SKILL_ZIP_BYTES,
+                    15,
+                    120,
+                )?;
+                let sub = gh.subpath.trim();
+                let extracted = extract_zip_filtered(
+                    &zip_path,
                     &content,
-                    0,
-                    None,
+                    1,
+                    if sub.is_empty() { None } else { Some(sub) },
                     MAX_IMPORT_BYTES,
                     MAX_IMPORT_FILES,
-                )?;
+                );
+                let _ = std::fs::remove_file(&zip_path);
+                extracted?;
+                github_fallback = if !sub.is_empty() {
+                    sub.split(['/', '\\'])
+                        .rfind(|part| !part.is_empty())
+                        .map(str::to_string)
+                } else {
+                    Some(gh.repo.clone())
+                };
+                github = Some(GithubSource {
+                    repo: format!("{}/{}", gh.owner, gh.repo),
+                    url: gh.url.clone(),
+                    owner: gh.owner.clone(),
+                    repo_slug: gh.repo.clone(),
+                    branch,
+                    subpath: gh.subpath.clone(),
+                    remote_sha,
+                });
             }
             _ => unreachable!(),
         }
         let effective = effective_root(&content);
-        let Some(first_md) = find_first_skill_md(&effective) else {
-            return Err(AppError::invalid(
-                "来源中没有找到 SKILL.md，无法作为技能安装",
-            ));
+        let root_md = effective.join("SKILL.md");
+        let root_meta = if root_md.is_file() {
+            let raw = std::fs::read_to_string(&root_md).unwrap_or_default();
+            let parsed = parse_skill(&raw);
+            Some(RootMeta {
+                description: parsed
+                    .frontmatter
+                    .description
+                    .trim()
+                    .chars()
+                    .take(4000)
+                    .collect(),
+                version: parsed.frontmatter.version.trim().to_string(),
+                license: parsed.frontmatter.license.trim().to_string(),
+            })
+        } else {
+            None
+        };
+        let first_md = if root_meta.is_some() {
+            Some(root_md)
+        } else {
+            find_first_skill_md(&effective)
+        };
+        let Some(first_md) = first_md else {
+            let message = if kind == "github"
+                && github
+                    .as_ref()
+                    .map(|item| !item.subpath.is_empty())
+                    .unwrap_or(false)
+            {
+                "链接指定的子目录中没有找到 SKILL.md，请检查 /tree/<分支>/<子目录>"
+            } else {
+                "来源中没有找到 SKILL.md，无法作为技能安装"
+            };
+            return Err(AppError::invalid(message));
         };
         let raw = std::fs::read_to_string(&first_md).unwrap_or_default();
         let parsed = parse_skill(&raw);
         let fm_name = parsed.frontmatter.name.trim().to_string();
-        let fallback_name = source
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "skill".to_string());
+        let has_root_md = root_meta.is_some();
+        let fallback_name = if kind == "github" {
+            github_fallback.unwrap_or_else(|| "skill".to_string())
+        } else {
+            local_fallback
+        };
+        let prefer_source_name = kind == "github" && !has_root_md;
         let candidate_raw = input
             .slug
             .as_deref()
@@ -388,7 +531,7 @@ pub fn install_skill_from_source(
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or({
-                if fm_name.is_empty() {
+                if fm_name.is_empty() || prefer_source_name {
                     None
                 } else {
                     Some(fm_name)
@@ -397,82 +540,215 @@ pub fn install_skill_from_source(
             .unwrap_or(fallback_name);
         let slug = sanitize_slug(&candidate_raw);
         validate_mount_name(&slug)?;
-        let target = workspace.packs_dir.join(&slug);
-        if std::fs::symlink_metadata(&target).is_ok() {
-            return Err(
-                AppError::conflict(format!("技能目录已存在：{slug}（不会覆盖已有技能）"))
-                    .with_detail("可在安装时指定另一个名称"),
-            );
-        }
-        // Ensure the effective root itself is inside the staging directory.
         let canonical_effective = std::fs::canonicalize(&effective)?;
         let canonical_content = std::fs::canonicalize(&content)?;
         if !is_under(&canonical_effective, &canonical_content) {
             return Err(AppError::path_escape("导入内容越出了暂存目录"));
         }
-        std::fs::rename(&canonical_effective, &target)?;
-        Ok(target)
+        Ok(PreparedInstall {
+            staging: staging.clone(),
+            content_root: canonical_effective,
+            slug,
+            input: input.clone(),
+            github,
+            root_meta,
+        })
     })();
+    result.inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&staging);
+    })
+}
 
-    let target = match prep_result {
-        Ok(target) => target,
-        Err(err) => {
-            cleanup(&staging);
-            return Err(err);
+fn place_prepared(workspace: &Workspace, prepared: PreparedInstall) -> AppResult<PlacedInstall> {
+    validate_mount_name(&prepared.slug)?;
+    let target = workspace.packs_dir.join(&prepared.slug);
+    if std::fs::symlink_metadata(&target).is_ok() {
+        prepared.cleanup();
+        return Err(AppError::conflict(format!(
+            "技能目录已存在：{}（不会覆盖已有技能）",
+            prepared.slug
+        ))
+        .with_detail("可在安装时指定另一个名称"));
+    }
+    if let Err(err) = std::fs::rename(&prepared.content_root, &target) {
+        prepared.cleanup();
+        return Err(err.into());
+    }
+    prepared.cleanup();
+    Ok(PlacedInstall {
+        target,
+        slug: prepared.slug,
+        input: prepared.input,
+        github: prepared.github,
+        root_meta: prepared.root_meta,
+    })
+}
+
+fn finalize_placed(
+    conn: &mut Connection,
+    workspace: &Workspace,
+    agents: &[AgentDef],
+    placed: &[PlacedInstall],
+) -> AppResult<Vec<InstallResult>> {
+    if placed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let fps = crate::db::get_fingerprints(conn)?;
+    let outcome = crate::scanner::scan_packs(&workspace.packs_dir, &fps, false, |_| {})?;
+    crate::db::apply_scan(conn, &outcome, false)?;
+    let _ = crate::mounts::reconcile_mounts(conn, agents, &workspace.packs_dir);
+    let checked_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let mut results = Vec::new();
+    for item in placed {
+        if let Some(category) = item
+            .input
+            .category
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        {
+            let category = if CATEGORIES.contains(&category) {
+                category.to_string()
+            } else {
+                category.chars().take(40).collect()
+            };
+            conn.execute(
+                "UPDATE packs SET category = ?1, category_source = 'manual' WHERE slug = ?2",
+                params![category, item.slug],
+            )?;
         }
-    };
-    cleanup(&staging);
+        if let Some(meta) = &item.root_meta {
+            conn.execute(
+                "UPDATE packs SET
+                    description = CASE WHEN TRIM(description) = '' THEN ?1 ELSE description END,
+                    version = CASE WHEN TRIM(version) = '' THEN ?2 ELSE version END,
+                    license = CASE WHEN TRIM(license) = '' THEN ?3 ELSE license END
+                 WHERE slug = ?4",
+                params![meta.description, meta.version, meta.license, item.slug],
+            )?;
+        }
+        if let Some(gh) = &item.github {
+            conn.execute(
+                "UPDATE packs SET repo = ?1, url = ?2, owner = ?3, repo_slug = ?4,
+                    branch = ?5, subpath = ?6
+                 WHERE slug = ?7",
+                params![
+                    gh.repo,
+                    gh.url,
+                    gh.owner,
+                    gh.repo_slug,
+                    gh.branch,
+                    gh.subpath,
+                    item.slug
+                ],
+            )?;
+            let local_version: String = conn
+                .query_row(
+                    "SELECT version FROM packs WHERE slug = ?1",
+                    params![item.slug],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .unwrap_or_default();
+            let short = &gh.remote_sha[..gh.remote_sha.len().min(7)];
+            let info = SkillUpdateInfo {
+                slug: item.slug.clone(),
+                status: "up_to_date".to_string(),
+                local_version,
+                remote_sha: gh.remote_sha.clone(),
+                remote_ref: gh.branch.clone(),
+                checked_at: checked_at.clone(),
+                message: format!("已记录安装时的远端提交 {short}；再次检查即可判断是否有更新"),
+                official_url: gh.url.clone(),
+            };
+            crate::db::save_pack_update(conn, &info)?;
+        }
+        crate::db::rebuild_fts_pack(conn, &item.slug)?;
+        let (name, sub_skills, category): (String, i64, String) = conn
+            .query_row(
+                "SELECT name, skill_count, category FROM packs WHERE slug = ?1",
+                params![item.slug],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::internal("安装后未在索引中找到该技能"))?;
+        results.push(InstallResult {
+            slug: item.slug.clone(),
+            name,
+            sub_skills: sub_skills.max(0) as usize,
+            category,
+        });
+    }
+    Ok(results)
+}
 
-    let slug = target
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let scan_result: AppResult<()> = (|| {
-        let fps = crate::db::get_fingerprints(conn)?;
-        let outcome = crate::scanner::scan_packs(&workspace.packs_dir, &fps, false, |_| {})?;
-        crate::db::apply_scan(conn, &outcome, false)?;
-        let _ = crate::mounts::reconcile_mounts(conn, agents, &workspace.packs_dir);
-        Ok(())
-    })();
-    if let Err(err) = scan_result {
-        // Keep the imported directory (never delete user content on scan failure) but report.
-        return Err(AppError::io(format!(
+pub fn install_prepared_single(
+    conn: &mut Connection,
+    workspace: &Workspace,
+    agents: &[AgentDef],
+    prepared: PreparedInstall,
+) -> AppResult<InstallResult> {
+    let placed = place_prepared(workspace, prepared)?;
+    let target = placed.target.clone();
+    match finalize_placed(conn, workspace, agents, std::slice::from_ref(&placed)) {
+        Ok(mut results) => results
+            .pop()
+            .ok_or_else(|| AppError::internal("安装后未在索引中找到该技能")),
+        Err(err) => Err(AppError::io(format!(
             "技能已复制到 {}，但建立索引失败：{}",
             simplify_path(&target),
             err.message
-        )));
+        ))),
     }
-    if let Some(category) = input
-        .category
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-    {
-        let category = if CATEGORIES.contains(&category) {
-            category.to_string()
-        } else {
-            category.chars().take(40).collect()
-        };
-        conn.execute(
-            "UPDATE packs SET category = ?1, category_source = 'manual' WHERE slug = ?2",
-            params![category, slug],
-        )?;
-        crate::db::rebuild_fts_all(conn)?;
+}
+
+pub fn install_skill_from_source(
+    conn: &mut Connection,
+    workspace: &Workspace,
+    agents: &[AgentDef],
+    input: &InstallInput,
+) -> AppResult<InstallResult> {
+    let prepared = prepare_install(workspace, input)?;
+    install_prepared_single(conn, workspace, agents, prepared)
+}
+
+pub fn finish_prepared_batch(
+    conn: &mut Connection,
+    workspace: &Workspace,
+    agents: &[AgentDef],
+    prepared: Vec<PreparedInstall>,
+    mut failed: Vec<InstallFailure>,
+) -> AppResult<InstallBatchResult> {
+    let mut placed = Vec::new();
+    for item in prepared {
+        let source = item.input.path.clone();
+        match place_prepared(workspace, item) {
+            Ok(placed_item) => placed.push(placed_item),
+            Err(error) => failed.push(InstallFailure { source, error }),
+        }
     }
-    let (name, sub_skills, category): (String, i64, String) = conn
-        .query_row(
-            "SELECT name, skill_count, category FROM packs WHERE slug = ?1",
-            params![slug],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?
-        .ok_or_else(|| AppError::internal("安装后未在索引中找到该技能"))?;
-    Ok(InstallResult {
-        slug,
-        name,
-        sub_skills: sub_skills.max(0) as usize,
-        category,
-    })
+    let succeeded = finalize_placed(conn, workspace, agents, &placed)?;
+    Ok(InstallBatchResult { succeeded, failed })
+}
+
+pub fn install_skills_batch_from_sources(
+    conn: &mut Connection,
+    workspace: &Workspace,
+    agents: &[AgentDef],
+    inputs: &[InstallInput],
+) -> AppResult<InstallBatchResult> {
+    let mut failed: Vec<InstallFailure> = Vec::new();
+    let mut prepared = Vec::new();
+    for input in inputs {
+        match prepare_install(workspace, input) {
+            Ok(item) => prepared.push(item),
+            Err(error) => failed.push(InstallFailure {
+                source: input.path.clone(),
+                error,
+            }),
+        }
+    }
+    finish_prepared_batch(conn, workspace, agents, prepared, failed)
 }
 
 #[cfg(test)]
@@ -676,5 +952,120 @@ mod tests {
         assert_eq!(sanitize_slug("../../etc/passwd"), "etc-passwd");
         assert_eq!(sanitize_slug("中文技能"), "中文技能");
         assert_eq!(sanitize_slug("   "), "skill");
+    }
+
+    fn write_zip(dir: &Path, file_name: &str, entries: &[(&str, &str)]) -> PathBuf {
+        let zip_path = dir.join(file_name);
+        let file = File::create(&zip_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, content) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(content.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+        zip_path
+    }
+
+    #[test]
+    fn batch_zip_install_reports_partial_failures_and_populates_frontmatter_metadata() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = workspace(tmp.path());
+        let inputs_dir = tmp.path().join("archives");
+        std::fs::create_dir_all(&inputs_dir).unwrap();
+        let zip_a = write_zip(
+            &inputs_dir,
+            "a.zip",
+            &[(
+                "skill-a/SKILL.md",
+                "---\nname: skill-a\ndescription: Alpha official description\nversion: 2.3.1\nlicense: Apache-2.0\n---\n\n# Alpha\n",
+            )],
+        );
+        let zip_b = write_zip(
+            &inputs_dir,
+            "b.zip",
+            &[(
+                "skill-b/SKILL.md",
+                "---\nname: skill-b\ndescription: Beta description\n---\n\n# Beta\n",
+            )],
+        );
+        let zip_bad = write_zip(
+            &inputs_dir,
+            "bad.zip",
+            &[("README.md", "no skill markdown here")],
+        );
+        let inputs = vec![
+            InstallInput {
+                kind: "zip".into(),
+                path: zip_a.to_string_lossy().to_string(),
+                slug: None,
+                category: Some("软件开发".into()),
+            },
+            InstallInput {
+                kind: "zip".into(),
+                path: zip_b.to_string_lossy().to_string(),
+                slug: None,
+                category: None,
+            },
+            InstallInput {
+                kind: "zip".into(),
+                path: zip_bad.to_string_lossy().to_string(),
+                slug: None,
+                category: None,
+            },
+        ];
+        let mut conn = conn();
+        let result = install_skills_batch_from_sources(&mut conn, &ws, &[], &inputs).unwrap();
+        assert_eq!(result.succeeded.len(), 2);
+        assert_eq!(result.failed.len(), 1);
+        assert!(result.failed[0].source.contains("bad.zip"));
+        assert_eq!(
+            result.failed[0].error.code,
+            crate::error::codes::INVALID_ARGUMENT
+        );
+        assert_eq!(result.succeeded[0].slug, "skill-a");
+        assert_eq!(result.succeeded[0].category, "软件开发");
+        assert_eq!(result.succeeded[1].slug, "skill-b");
+        assert!(ws.packs_dir.join("skill-a").is_dir());
+        assert!(ws.packs_dir.join("skill-b").is_dir());
+        assert!(!ws.packs_dir.join("bad").exists());
+        let (description, version, license): (String, String, String) = conn
+            .query_row(
+                "SELECT description, version, license FROM packs WHERE slug = 'skill-a'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(description, "Alpha official description");
+        assert_eq!(version, "2.3.1");
+        assert_eq!(license, "Apache-2.0");
+        let staging = ws.root.join("vault").join("_staging");
+        if staging.is_dir() {
+            assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn github_install_rejects_invalid_links_without_downloading() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = workspace(tmp.path());
+        let mut conn = conn();
+        let err = install_skill_from_source(
+            &mut conn,
+            &ws,
+            &[],
+            &InstallInput {
+                kind: "github".into(),
+                path: "https://example.com/acme/skills".into(),
+                slug: None,
+                category: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, crate::error::codes::INVALID_ARGUMENT);
+        let staging = ws.root.join("vault").join("_staging");
+        if staging.is_dir() {
+            assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
+        }
     }
 }

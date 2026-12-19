@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { Plus, Save, Trash2, X } from "lucide-react";
+import { Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
 
+import { api } from "@/lib/api";
 import type { DependencyInput, SkillProfileInput } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, errorMessage } from "@/lib/utils";
 import { pendingKey, useAppStore } from "@/store/useAppStore";
 
 import {
@@ -12,6 +13,7 @@ import {
   DialogContent,
   Input,
   Spinner,
+  Textarea,
 } from "./ui/primitives";
 
 const FALLBACK_CATEGORIES = [
@@ -131,16 +133,35 @@ export function EditProfileDialog() {
   const pending = useAppStore((s) => s.pending);
   const closeEditProfile = useAppStore((s) => s.closeEditProfile);
   const updateSkillProfile = useAppStore((s) => s.updateSkillProfile);
+  const addToast = useAppStore((s) => s.addToast);
 
   const pack = detail?.pack;
   const [category, setCategory] = useState("");
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [version, setVersion] = useState("");
+  const [license, setLicense] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [branch, setBranch] = useState("");
+  const [subpath, setSubpath] = useState("");
   const [agents, setAgents] = useState<string[]>([]);
   const [models, setModels] = useState<string[]>([]);
   const [deps, setDeps] = useState<DependencyInput[]>([]);
+  const [probing, setProbing] = useState(false);
 
   useEffect(() => {
     if (!open || !pack) return;
     setCategory(pack.category);
+    setName(pack.name);
+    setDescription(pack.description);
+    setVersion(pack.version);
+    setLicense(pack.license);
+    setSourceUrl(
+      pack.url ||
+        (pack.repo ? (/^https?:\/\//i.test(pack.repo) ? pack.repo : `https://github.com/${pack.repo}`) : ""),
+    );
+    setBranch(pack.branch);
+    setSubpath(pack.subpath);
     setAgents(pack.suitableAgents);
     setModels(pack.suitableModels);
     setDeps(
@@ -166,7 +187,7 @@ export function EditProfileDialog() {
   ).sort((a, b) => a.localeCompare(b));
 
   const save = async () => {
-    if (!category.trim()) return;
+    if (!category.trim() || !name.trim()) return;
     const input: SkillProfileInput = {
       slug: pack.slug,
       category: category.trim(),
@@ -175,8 +196,39 @@ export function EditProfileDialog() {
       dependencies: deps
         .filter((dep) => dep.slug.trim())
         .map((dep) => ({ slug: dep.slug.trim(), kind: dep.kind, reason: dep.reason.trim() })),
+      metadata: {
+        name: name.trim(),
+        description: description.trim(),
+        version: version.trim(),
+        license: license.trim(),
+        sourceUrl: sourceUrl.trim(),
+        branch: branch.trim(),
+        subpath: subpath.trim(),
+      },
     };
     await updateSkillProfile(input);
+  };
+
+  const probeMetadata = async () => {
+    if (!sourceUrl.trim() || probing) return;
+    setProbing(true);
+    try {
+      const result = await api.probeSourceMetadata({
+        url: sourceUrl.trim(),
+        branch: branch.trim() || undefined,
+        subpath: subpath.trim() || undefined,
+      });
+      setSourceUrl(result.url);
+      setBranch(result.branch);
+      setSubpath(result.subpath);
+      if (result.description) setDescription(result.description);
+      if (result.license) setLicense(result.license);
+      addToast("success", "已从链接探查元数据", `${result.message}；请检查后点击「保存资料」。`);
+    } catch (error) {
+      addToast("error", "探查元数据失败", errorMessage(error));
+    } finally {
+      setProbing(false);
+    }
   };
 
   const addDep = () => {
@@ -193,27 +245,148 @@ export function EditProfileDialog() {
   return (
     <Dialog open onOpenChange={(next) => !next && !busy && closeEditProfile()}>
       <DialogContent
-        className="w-[min(94vw,680px)]"
+        className="w-[min(94vw,720px)]"
         title={`编辑技能资料：${pack.name}`}
-        description="分类、适用标签与技能依赖保存后标记为手动维护，后续扫描不会覆盖。"
+        description="元数据、官方链接、分类、适用标签与依赖保存后不会因扫描而丢失；可在下方手动填写，也可从 GitHub 链接探查基础元数据。"
       >
-        <div className="max-h-[62vh] space-y-4 overflow-y-auto pr-1">
-          <div>
-            <label htmlFor="profile-category" className="mb-1.5 block text-xs font-medium">
-              分类
-            </label>
-            <select
-              id="profile-category"
-              value={category}
-              onChange={(event) => setCategory(event.target.value)}
-              className="h-8 w-full rounded-lg border border-border bg-card px-2.5 text-[13px] text-foreground outline-none focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring/25"
-            >
-              {categoryOptions.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
+        <div className="max-h-[64vh] space-y-4 overflow-y-auto pr-1">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="profile-name" className="mb-1.5 block text-xs font-medium">
+                显示名称
+              </label>
+              <Input
+                id="profile-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                maxLength={120}
+                className="h-8 text-[13px]"
+              />
+            </div>
+            <div>
+              <label htmlFor="profile-category" className="mb-1.5 block text-xs font-medium">
+                分类
+              </label>
+              <select
+                id="profile-category"
+                value={category}
+                onChange={(event) => setCategory(event.target.value)}
+                className="h-8 w-full rounded-lg border border-border bg-card px-2.5 text-[13px] text-foreground outline-none focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring/25"
+              >
+                {categoryOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border/75 bg-background/35 p-3">
+            <div className="mb-2.5 flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold">官方元数据与来源</span>
+              <Badge tone="outline">支持 GitHub 链接或普通官网链接</Badge>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label htmlFor="profile-source-url" className="mb-1.5 block text-xs font-medium">
+                  官方链接
+                </label>
+                <div className="flex gap-2">
+                  <Input
+                    id="profile-source-url"
+                    value={sourceUrl}
+                    onChange={(event) => setSourceUrl(event.target.value)}
+                    placeholder="https://github.com/owner/repo 或 https://github.com/owner/repo/tree/main/skills/foo"
+                    className="h-8 font-mono text-xs"
+                    spellCheck={false}
+                  />
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 shrink-0"
+                    loading={probing}
+                    disabled={!sourceUrl.trim() || probing}
+                    onClick={() => void probeMetadata()}
+                  >
+                    {!probing && <RefreshCw className="size-3.5" aria-hidden="true" />}
+                    从链接探查
+                  </Button>
+                </div>
+                <div className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                  GitHub 仓库链接会拆分为 owner/repo，用于「检查更新」和 GitHub 安装；「从链接探查」会通过 GitHub API 读取仓库描述、许可协议与默认分支并填入下方字段。
+                </div>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="profile-branch" className="mb-1.5 block text-xs font-medium">
+                    分支（可选）
+                  </label>
+                  <Input
+                    id="profile-branch"
+                    value={branch}
+                    onChange={(event) => setBranch(event.target.value)}
+                    placeholder="留空自动尝试 main / master"
+                    className="h-8 font-mono text-xs"
+                    spellCheck={false}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="profile-subpath" className="mb-1.5 block text-xs font-medium">
+                    子目录（可选）
+                  </label>
+                  <Input
+                    id="profile-subpath"
+                    value={subpath}
+                    onChange={(event) => setSubpath(event.target.value)}
+                    placeholder="例如 skills/my-skill"
+                    className="h-8 font-mono text-xs"
+                    spellCheck={false}
+                  />
+                </div>
+              </div>
+              <div>
+                <label htmlFor="profile-description" className="mb-1.5 block text-xs font-medium">
+                  官方描述
+                </label>
+                <Textarea
+                  id="profile-description"
+                  value={description}
+                  onChange={(event) => setDescription(event.target.value)}
+                  rows={3}
+                  placeholder="技能的官方定位或原始描述，可留空"
+                  className="text-[12.5px]"
+                />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="profile-version" className="mb-1.5 block text-xs font-medium">
+                    版本
+                  </label>
+                  <Input
+                    id="profile-version"
+                    value={version}
+                    onChange={(event) => setVersion(event.target.value)}
+                    placeholder="例如 1.0.0"
+                    className="h-8 font-mono text-xs"
+                    maxLength={80}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="profile-license" className="mb-1.5 block text-xs font-medium">
+                    许可协议
+                  </label>
+                  <Input
+                    id="profile-license"
+                    value={license}
+                    onChange={(event) => setLicense(event.target.value)}
+                    placeholder="例如 MIT、Apache-2.0"
+                    className="h-8 text-xs"
+                    maxLength={120}
+                  />
+                </div>
+              </div>
+            </div>
           </div>
 
           <TagEditor label="适用智能体" value={agents} suggestions={AGENT_SUGGESTIONS} onChange={setAgents} />
@@ -295,7 +468,7 @@ export function EditProfileDialog() {
           <Button variant="outline" disabled={busy} onClick={closeEditProfile}>
             取消
           </Button>
-          <Button loading={busy} disabled={!category.trim()} onClick={() => void save()}>
+          <Button loading={busy} disabled={!category.trim() || !name.trim()} onClick={() => void save()}>
             <Save className="size-3.5" aria-hidden="true" />
             保存资料
           </Button>

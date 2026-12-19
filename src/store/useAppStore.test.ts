@@ -193,6 +193,125 @@ describe("app store golden paths (mock backend)", () => {
     expect(detail?.dependencies[0]).toMatchObject({ slug: "docx", kind: "soft", source: "manual" });
   });
 
+  it("edits metadata and official source link for a locally installed skill", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    await store.getState().selectPack("humanizer-zh");
+    const ok = await store.getState().updateSkillProfile({
+      slug: "humanizer-zh",
+      category: "写作内容",
+      suitableAgents: ["claude-code"],
+      suitableModels: ["claude"],
+      dependencies: [],
+      metadata: {
+        name: "中文润色助手",
+        description: "Official description from repository",
+        version: "1.0.0",
+        license: "MIT",
+        sourceUrl: "https://github.com/acme/humanizer/tree/dev/skills/humanizer",
+        branch: "",
+        subpath: "",
+      },
+    });
+    expect(ok).toBe(true);
+    let detail = store.getState().detail;
+    expect(detail?.pack.name).toBe("中文润色助手");
+    expect(detail?.pack.description).toBe("Official description from repository");
+    expect(detail?.pack.version).toBe("1.0.0");
+    expect(detail?.pack.license).toBe("MIT");
+    expect(detail?.pack.owner).toBe("acme");
+    expect(detail?.pack.repoSlug).toBe("humanizer");
+    expect(detail?.pack.url).toBe("https://github.com/acme/humanizer");
+    expect(detail?.pack.branch).toBe("dev");
+    expect(detail?.pack.subpath).toBe("skills/humanizer");
+
+    const cleared = await store.getState().updateSkillProfile({
+      slug: "humanizer-zh",
+      category: "写作内容",
+      suitableAgents: ["claude-code"],
+      suitableModels: ["claude"],
+      dependencies: [],
+      metadata: {
+        sourceUrl: "",
+        branch: "",
+        subpath: "",
+      },
+    });
+    expect(cleared).toBe(true);
+    detail = store.getState().detail;
+    expect(detail?.pack.url).toBe("");
+    expect(detail?.pack.owner).toBe("");
+    expect(detail?.pack.repoSlug).toBe("");
+  });
+
+  it("batch imports metadata JSON and reports invalid entries separately", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    await store.getState().selectPack("docx");
+    const payload = JSON.stringify({
+      skills: [
+        {
+          slug: "docx",
+          name: "Word 文档助手",
+          summary: "批量导入的中文概述",
+          description: "Word toolkit",
+          version: "2.0.0",
+          license: "Apache-2.0",
+          category: "文档办公",
+          suitableAgents: ["claude-code", "codex"],
+          suitableModels: ["claude"],
+          dependencies: [{ slug: "pdf", kind: "soft", reason: "导出 PDF" }],
+          sourceUrl: "https://github.com/acme/docx",
+          branch: "main",
+          subpath: "skills/docx",
+        },
+        { slug: "missing-skill", summary: "不会成功" },
+        { slug: "pdf", dependencies: [{ slug: "missing-target", kind: "hard", reason: "bad" }] },
+      ],
+    });
+    const result = await store.getState().importMetadata(payload);
+    expect(result?.succeeded).toEqual(["docx"]);
+    expect(result?.failed.map((item) => item.slug)).toEqual(["missing-skill", "pdf"]);
+    const detail = store.getState().detail;
+    expect(detail?.pack.name).toBe("Word 文档助手");
+    expect(detail?.pack.summary).toBe("批量导入的中文概述");
+    expect(detail?.pack.summarySource).toBe("manual");
+    expect(detail?.pack.description).toBe("Word toolkit");
+    expect(detail?.pack.version).toBe("2.0.0");
+    expect(detail?.pack.license).toBe("Apache-2.0");
+    expect(detail?.pack.suitableAgents).toEqual(["claude-code", "codex"]);
+    expect(detail?.pack.owner).toBe("acme");
+    expect(detail?.pack.branch).toBe("main");
+    expect(detail?.pack.subpath).toBe("skills/docx");
+    expect(detail?.dependencies[0]).toMatchObject({ slug: "pdf", kind: "soft", source: "manual" });
+    expect(store.getState().toasts.at(-1)?.title).toBe("元数据导入部分完成");
+  });
+
+  it("batch installs multiple ZIPs and GitHub links with partial failure reporting", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    const result = await store.getState().installSkills([
+      { kind: "zip", path: "D:\\Downloads\\alpha.zip" },
+      { kind: "zip", path: "D:\\Downloads\\beta.zip" },
+      {
+        kind: "github",
+        path: "https://github.com/acme/demo-skill/tree/main/skills/demo-part",
+      },
+      { kind: "zip", path: "D:\\Downloads\\alpha.zip" },
+    ]);
+    expect(result?.succeeded.map((item) => item.slug)).toEqual(["alpha", "beta", "demo-part"]);
+    expect(result?.failed).toHaveLength(1);
+    expect(result?.failed[0].error.code).toBe("CONFLICT");
+    expect(store.getState().packs.some((pack) => pack.slug === "demo-part")).toBe(true);
+    await store.getState().selectPack("demo-part");
+    const detail = store.getState().detail;
+    expect(detail?.pack.owner).toBe("acme");
+    expect(detail?.pack.repoSlug).toBe("demo-skill");
+    expect(detail?.pack.branch).toBe("main");
+    expect(detail?.pack.subpath).toBe("skills/demo-part");
+    expect(store.getState().toasts.at(-1)?.kind).toBe("info");
+  });
+
   it("installs a local skill with empty summary and selects it", async () => {
     const store = await freshStore();
     await store.getState().init();
@@ -239,10 +358,10 @@ describe("app store golden paths (mock backend)", () => {
     await store.getState().checkAppUpdate();
     const info = store.getState().appUpdate;
     expect(info?.status).toBe("update_available");
-    expect(info?.latestVersion).toBe("1.2.0");
+    expect(info?.latestVersion).toBe("1.3.0");
 
-    await store.getState().downloadAppUpdate("SkillManager_1.2.0_x64-setup.exe");
-    expect(store.getState().appUpdate?.downloadedPath).toContain("SkillManager_1.2.0_x64-setup.exe");
+    await store.getState().downloadAppUpdate("SkillManager_1.3.0_x64-setup.exe");
+    expect(store.getState().appUpdate?.downloadedPath).toContain("SkillManager_1.3.0_x64-setup.exe");
     await store.getState().installAppUpdate();
     expect(store.getState().toasts.at(-1)?.title).toContain("正在退出并安装更新");
   });

@@ -7,12 +7,13 @@
 - **所有生成物都在安装目录的 `data/` 中**（数据库、设置、WebView 数据、更新下载、旧数据备份），不写用户目录
 - 顶栏可同时多选多个智能体目标，一次把技能挂到所选全部目标；遇到内置或已有同名技能自动跳过并提示
 - 不捆绑 Python / Node 运行时：优先探测本机已有依赖（包括旧版 `_deps/`），缺失时给出官方安装指引
-- 支持从文件夹 / ZIP 安装技能、按官方 GitHub 来源检查/更新技能、应用自更新（默认关闭，空闲时检查）
-- 许可证：[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)（SPDX: `MIT OR Apache-2.0`） · 平台：Windows 10/11 x64 · 版本：`1.1.0`
+- 支持从文件夹 / 多个 ZIP / GitHub 仓库链接安装技能，按官方 GitHub 来源检查/更新技能，应用自更新（默认关闭，空闲时检查）
+- 支持编辑技能元数据与官方链接、从 GitHub 链接探查基础元数据、批量导入 AI 生成的元数据 JSON（内置提示词模板）
+- 许可证：[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)（SPDX: `MIT OR Apache-2.0`） · 平台：Windows 10/11 x64 · 版本：`1.2.0`
 - GitHub 仓库：<https://github.com/divemeow/skillmanager>
 - **AI 辅助声明**：本项目代码由 AI 辅助生成（DeepSeek V4.1 Flash 1214 + Claude 客户端 / Claude Code），并经维护者审阅、测试与验证；详见文末「AI 辅助声明」。
 
-![SkillManager V1.1.0 主界面：顶栏多选挂载目标、左侧虚拟化技能列表、右侧概览与依赖卡片](docs/screenshots/app.png)
+![SkillManager 主界面：顶栏多选挂载目标、左侧虚拟化技能列表、右侧概览与依赖卡片](docs/screenshots/app.png)
 
 ## Quickstart
 
@@ -22,8 +23,8 @@
 
 | 产物 | 说明 |
 |---|---|
-| `SkillManager_1.1.0_x64-setup.exe`（推荐） | NSIS 安装器，可安装到自定义目录（如 `D:\APP\SkillManager`），自动包含运行所需文件 |
-| `SkillManager_1.1.0_x64-portable.zip` | 便携版「散文件」目录：解压到任意目录，双击 `skillmanager.exe` 即可，**每次启动不会自解压** |
+| `SkillManager_1.2.0_x64-setup.exe`（推荐） | NSIS 安装器，可安装到自定义目录（如 `D:\APP\SkillManager`），自动包含运行所需文件 |
+| `SkillManager_1.2.0_x64-portable.zip` | 便携版「散文件」目录：解压到任意目录，双击 `skillmanager.exe` 即可，**每次启动不会自解压** |
 
 > 便携 zip 由 GNU 工具链构建时包含 `skillmanager.exe` + `WebView2Loader.dll` + `README-PORTABLE.txt` 三个散文件，exe 与 DLL 必须放在同一目录（`SHA256SUMS.txt` 一并校验）；MSVC 工具链构建静态链接 loader，目录中只有 exe 与说明。两次启动之间不会产生临时解压目录。推荐优先使用 NSIS 安装器；升级安装会保留安装目录下的 `data/`。
 
@@ -34,7 +35,7 @@
   - `webview/`（WebView2 用户数据目录，经 `WebviewWindowBuilder::data_directory` 重定向）
   - `updates/`（应用自更新下载的安装包）
   - `legacy-appdata/`（迁移旧数据时的完整备份）
-- 首次启动若 `<data_dir>/skillmanager.db` 不存在，而旧位置 `%APPDATA%\io.skillmanager.desktop\`（或 `%LOCALAPPDATA%` 同名目录）存在 `skillmanager.db`，会先把旧目录完整复制到 `<data_dir>/legacy-appdata/`，再把数据库（及 `-wal`/`-shm`）复制到 `<data_dir>/`，成功后移除旧目录；失败只告警、绝不丢数据。V1.0 的 `user_version=1` 数据库会在首次打开时原地升级到 `user_version=2`（新增分类来源、适用标签、依赖来源、`pack_updates` 表，并按新 13 类体系重新分类，96 条中文概述原样保留）。
+- 首次启动若 `<data_dir>/skillmanager.db` 不存在，而旧位置 `%APPDATA%\io.skillmanager.desktop\`（或 `%LOCALAPPDATA%` 同名目录）存在 `skillmanager.db`，会先把旧目录完整复制到 `<data_dir>/legacy-appdata/`，再把数据库（及 `-wal`/`-shm`）复制到 `<data_dir>/`，成功后移除旧目录；失败只告警、绝不丢数据。V1.0 的 `user_version=1` 数据库会在首次打开时原地升级到 `user_version=3`（新增分类来源、适用标签、依赖来源、`pack_updates` 表，并按新 13 类体系重新分类，96 条中文概述原样保留；V1.2 起同时从 `skills` 表回填为空的 pack 描述/版本/许可）。
 - 技能更新备份写入 `<workspace>/_archive/pack-backups/<slug>-<时间戳>/`，同样不写入用户目录。
 
 首次启动会自动按以下顺序寻找技能库（workspace），不需要手动运行任何脚本：
@@ -56,7 +57,7 @@
 ]
 ```
 
-> Windows 10 需要 WebView2 Runtime；安装器已内嵌引导程序（`embedBootstrapper`），Windows 11 通常已自带。V1.1.0 安装包未做代码签名，SmartScreen 可能提示「未知发布者」，请核对外置 `SHA256SUMS.txt`。
+> Windows 10 需要 WebView2 Runtime；安装器已内嵌引导程序（`embedBootstrapper`），Windows 11 通常已自带。V1.2.0 安装包未做代码签名，SmartScreen 可能提示「未知发布者」，请核对外置 `SHA256SUMS.txt`。
 
 ### 从源码运行
 
@@ -73,7 +74,7 @@ npm run tauri dev
 npm run dev   # http://127.0.0.1:1420
 ```
 
-## 功能（V1.1.0）
+## 功能（V1.2.0）
 
 ### 多目标挂载与设置
 
@@ -93,16 +94,60 @@ npm run dev   # http://127.0.0.1:1420
 - **优先探测本机**：`bin`（PATH + PATHEXT + 常见位置 + `<workspace>/_deps/{bin,node,npm,python/Scripts,tex/bin/windows}` + `%APPDATA%/npm` + `~/.bun/bin`）；`pip`（依次尝试 `python`、`py -3`、`python3`、系统 Python 与 `<workspace>/_deps/runtime/python.exe`，用 `importlib.metadata` 查询版本与位置）；`py` 版本；`browser`（系统 Chrome/Edge 与 `<workspace>/_deps/browsers`）；`acct` 恒为「需配置」。进程内缓存 60 秒，只在请求详情时运行，绝不阻塞启动。
 - **明确指引**：内置人工核验注册表（移植自 V0.1.8 `deps.py::EXT`）提供官方 `pip install` / `npm install -g` 命令与 PyPI / 官网 / 文档链接；缺失项可一键复制安装命令或经系统浏览器打开官方安装页；正文里提到的 `pip install` / `npm install -g` 作为「文中提及」提示，不标红为必需。**应用不会自动安装依赖、不修改 PATH/注册表，也不随包分发 Python/Node。**
 
-### 分类、适用标签、资料编辑与 AI 提示词
+### 分类、适用标签、元数据编辑与批量导入
 
 - **13 类新分类体系**：文档办公、科研学术、软件开发、前端设计、图表可视化、视频媒体、浏览器自动化、搜索调研、写作内容、营销增长、云与安全、效率方法、综合合集。内置 96 个既有技能的显式映射 + 关键词规则；`category_source = auto|manual`，手动分类不会被扫描覆盖。
 - **适用智能体 / 模型标签**：`suitable_agents` / `suitable_models` 自动识别并在列表与概览展示（如 `codex`、`claude-code`、`gpt`、`claude`、`通用`）；可手动编辑。
-- **编辑技能资料**：分类下拉、适用智能体/模型标签增删、技能依赖编辑（目标技能 + 硬/软依赖 + 原因 + 删除/添加）；保存后标记手动维护并整体替换依赖。
-- **新安装技能默认没有中文概述**：概览显示空概述占位，可手动补全（≤2000 字）或点击「复制 AI 补全提示词」——提示词包含技能名、描述、子技能摘要与 ≤6000 字 `SKILL.md` 片段，要求输出中文概述/分类/适用标签/依赖建议的 JSON；安全面板提供「复制 AI 安全复核提示词」。仅写入剪贴板，**不内置 API Key，不会自动向任何外部服务发送技能内容**。
+- **编辑技能资料与官方来源**：`编辑资料与依赖` 支持显示名称、官方链接、分支、子目录、官方描述、版本、许可协议、分类、适用智能体/模型标签与技能依赖（硬/软依赖 + 原因）；保存后标记手动维护，扫描不会覆盖。官方链接支持 `https://github.com/owner/repo`、带 `/tree/<branch>/<subpath>` 的 GitHub 链接或普通官网链接；GitHub 链接会拆分 `owner/repo/branch/subpath`，用于「检查更新」与来源展示。
+- **从链接探查基础元数据**：填写 GitHub 仓库链接后点击「从链接探查」，应用通过 GitHub API 读取仓库描述、许可协议与默认分支并填入表单（用户确认后保存）；API 限流（403/429）时自动回退解析 GitHub 仓库页面中的同类信息。为避免不可控推断，该功能**只探查仓库级可核实信息**，不会自动编造中文概述或适用标签；中文概述/分类/标签/依赖仍建议用 AI 提示词生成后导入。
+- **批量元数据导入**（顶栏「批量元数据」按钮）：粘贴 AI 生成的 JSON、读取 `.json` 文件或复制内置提示词；支持单个对象、对象数组或 `{"skills":[...]}`。按 `slug` 精确匹配 `vault/_packs` 目录，**只更新提供的字段**（`name/summary/description/version/license/category/suitableAgents/suitableModels/dependencies/sourceUrl/branch/subpath`），未知 slug 或无效条目单独列出失败原因，不影响同批其它技能。导入后标记手动维护并重建 FTS。
+- **新安装技能默认没有中文概述**：概览显示空概述占位，可手动补全（≤2000 字）或点击「复制 AI 补全提示词」——提示词包含技能名、描述、子技能摘要与 ≤6000 字 `SKILL.md` 片段，要求输出可直接粘贴到「批量元数据」的中文概述/分类/适用标签/依赖建议/来源 JSON；安全面板提供「复制 AI 安全复核提示词」。仅写入剪贴板，**不内置 API Key，不会自动向任何外部服务发送技能内容**。
+
+#### 批量元数据 AI 提示词模板
+
+在「批量元数据」对话框中点击「复制 AI 元数据提示词」会得到带当前已安装技能 slug 列表的完整版本；静态模板如下（可保存为任意 AI 助手的系统提示词/快捷提示词）：
+
+```text
+你是 SkillManager 技能库的元数据编辑。请根据我提供的技能链接、仓库信息与下方已安装技能列表，为每个技能生成可直接导入 SkillManager 的元数据 JSON。
+只输出一个合法 JSON 数组（或 {"skills":[...]}），不要 Markdown 代码围栏、注释或额外解释。
+
+每个技能对象字段：
+{
+  "slug": "必填：SkillManager 中 vault/_packs 下的目录名，必须与已安装技能列表一致",
+  "name": "可选：技能显示名称",
+  "summary": "可选：150–250 字中文概述，说明解决什么问题、适合什么场景、有哪些明显限制；不要堆砌形容词",
+  "description": "可选：官方定位或原始描述",
+  "version": "可选：仅填写材料中能确认的版本号",
+  "license": "可选：如 MIT、Apache-2.0；无法确认时省略",
+  "category": "可选：从以下 13 类选 1 个：文档办公、科研学术、软件开发、前端设计、图表可视化、视频媒体、浏览器自动化、搜索调研、写作内容、营销增长、云与安全、效率方法、综合合集",
+  "suitableAgents": ["可选：通用、claude-code、codex、cursor、gemini、kimi、workbuddy、doubao、agents、dsh、zcode"],
+  "suitableModels": ["可选：通用、claude、gpt、gemini、deepseek、qwen、kimi"],
+  "dependencies": [{"slug": "已安装技能的目录名", "kind": "hard 或 soft", "reason": "简要原因"}],
+  "sourceUrl": "可选：GitHub 仓库链接，或带分支/子目录的 https://github.com/owner/repo/tree/<branch>/<subpath>",
+  "branch": "可选：分支名；留空时应用会尝试默认 main/master",
+  "subpath": "可选：技能在仓库内的相对子目录"
+}
+
+规则：
+1. 我可能会提供若干技能链接（每行一个）。请逐一分析链接对应的技能，并匹配下方已安装技能列表中的 slug（通常等于仓库名或子目录名的小写连字符形式）。若找不到匹配项，仍输出条目并给出建议 slug，同时在 name 中注明建议名称。
+2. 只填写能够从链接、仓库主页或材料中确认的内容；无法确认的字段直接省略，不要编造版本、许可或依赖。
+3. dependencies 只能引用下方已安装技能列表里实际存在的 slug；没有依赖时输出空数组。
+4. summary 使用简体中文；suitableAgents / suitableModels 最多各 6 个标签。
+5. 多个技能输出为 JSON 数组；只有一个技能时也输出只含一个对象的数组。
+
+当前已安装技能（slug | 名称 | 当前概述）：
+- docx | docx | 处理 Word 文档…
+```
+
+用法示例：先分别在「安装技能 → GitHub 链接」中粘贴仓库链接安装（可一次多行），或在本地安装好 ZIP/文件夹；然后在「批量元数据」复制提示词，对 AI 说“帮我补全这几个 skill 的元数据：<链接1>、<链接2>、<链接3>，按提示词输出 JSON”，把 AI 返回的 JSON 粘贴回「批量元数据」点击导入即可。导入格式也支持 snake_case 别名（`source_url/url/repo_url/link`）；`slug` 必须与 `vault/_packs` 下的实际目录名一致（可先在左侧列表确认）。AI 也可能把 `sourceUrl` 写成普通链接；若只填普通官网链接，则只展示官方页面，不做 GitHub 更新。
 
 ### 安装、更新与自更新
 
-- **安装技能**（标题栏按钮）：支持本地文件夹或 ZIP 压缩包，面向普通用户提供系统选择框；ZIP 只读解析，拒绝绝对路径/`..`/盘符（防 zip-slip），限制 ≤200 MB / ≤20,000 文件并跳过 `.git`、`node_modules`、`__MACOSX`、`.DS_Store`；在 `vault/_staging/` 中准备后原子 `rename` 到 `vault/_packs/<slug>`；同名目录存在则 `CONFLICT` 不覆盖；新技能默认无概述、可指定名称与分类。
+- **安装技能**（标题栏按钮）：三种来源——
+  - **本地文件夹**：选择包含 `SKILL.md` 的文件夹；
+  - **ZIP 压缩包**：系统选择框支持**一次多选多个 ZIP**（或手动每行一个路径），按顺序逐个安装并汇总成功/失败；ZIP 只读解析，拒绝绝对路径/`..`/盘符（防 zip-slip），限制 ≤200 MB / ≤20,000 文件并跳过 `.git`、`node_modules`、`__MACOSX`、`.DS_Store`；
+  - **GitHub 链接**：每行一个 `https://github.com/owner/repo` 或带 `/tree/<branch>/<subpath>` 的链接，应用自动下载仓库 ZIP 安装；未指定分支时探测 `main/master` 或读取仓库默认分支；安装后自动登记来源仓库并记录远端基线，后续可直接检查更新。
+  - 在 `vault/_staging/` 中准备后原子 `rename` 到 `vault/_packs/<slug>`；同名目录存在则 `CONFLICT` 不覆盖；批量安装中单个失败不影响其它技能；可从根 `SKILL.md` 初始化官方描述/版本/许可（为空时才填）；新技能默认无概述、可指定分类，单个来源可指定目录名称。
 - **技能更新**：详情「来源与更新」卡片显示仓库、分支、版本、最近检查状态；「检查更新」通过 GitHub 原子订阅（`commits/<branch>.atom`）取最新提交 SHA 判断基线/可更新；「更新到最新」先确认，下载 codeload zip 到 `vault/_staging/` 校验后把旧目录备份到 `<workspace>/_archive/pack-backups/` 再替换、重扫并恢复挂载；设置页可后台批量扫描全部官方来源技能（事件推送进度）。
 - **应用自更新**（默认全部关闭）：设置中填写更新源仓库 `owner/repo`；「启动后空闲时自动检查更新」默认 **关**，间隔可选每次启动/1/3/7/14/30 天；「发现新版本后自动下载安装包」默认 **关**。自动检查只在 UI 就绪并空闲 5 秒后由前端触发，后端不阻塞启动；断网/限流/无 Release 静默记录并显示可读状态。下载资产仅允许 `https://` 且 host ∈ {github.com, objects.githubusercontent.com, api.github.com}，保存到 `<data_dir>/updates/`；安装仅在确认后启动隐藏 PowerShell 助手，等待当前 PID 退出后把 `.exe` 安装器静默装到当前目录并保留 `data/`。
 
@@ -122,7 +167,7 @@ npm run dev   # http://127.0.0.1:1420
 | 桌面壳 | Tauri 2（无边框自绘标题栏、单实例、`dialog` 目录选择、`opener` 外链；主窗口在 `setup` 中编程创建并重定向 WebView2 数据目录） |
 | 前端 | React 19、TypeScript 5.7、Vite 6、Zustand 5、Tailwind CSS 4、Radix 原语（shadcn/ui 风格）、`@tanstack/react-virtual`、lucide-react |
 | 后端 | Rust（edition 2021）、`rusqlite`（bundled SQLite，WAL + FTS5 trigram）、`rayon`、`ignore`、`notify`、`serde_yaml`、`regex`、`sha2`、`zip`、`ureq` + `rustls`（仅更新检查/下载，带超时）、`windows-sys` |
-| 测试/基准 | Vitest + Testing Library + jsdom；Rust 单元/集成测试（66 项 + 2 项 ignored 基准）；`playwright-core` 驱动 Edge/Chromium 做 UI 基准与真实 `.exe` E2E |
+| 测试/基准 | Vitest + Testing Library + jsdom；Rust 单元/集成测试（76 项 + 2 项 ignored 基准）；`playwright-core` 驱动 Edge/Chromium 做 UI 基准与真实 `.exe` E2E |
 
 ### 数据流
 
@@ -146,15 +191,15 @@ npm run dev   # http://127.0.0.1:1420
 
 | 指标 | 目标 | 实测 |
 |---|---|---|
-| 首屏 JS（静态入口 + 预加载 chunk，gzip） | ≤ 250 KB | **167.2 KiB**（171,217 bytes） |
-| 代码分割 | 重型面板懒加载、生产包无 Mock | 5 个懒加载 chunk：`SkillDocPanel`、`SecurityPanel`、`SettingsDialog`、`ProbePanel`、`ImportSkillDialog`；生产包无 `mock-*` |
+| 首屏 JS（静态入口 + 预加载 chunk，gzip） | ≤ 250 KB | **170.5 KiB**（174,576 bytes） |
+| 代码分割 | 重型面板懒加载、生产包无 Mock | 6 个懒加载 chunk：`SkillDocPanel`、`SecurityPanel`、`SettingsDialog`、`ProbePanel`、`ImportSkillDialog`、`MetadataImportDialog`；生产包无 `mock-*` |
 | 520 行虚拟列表挂载 DOM 行数 | ≤ 40 | **22**（初始 13、滚动峰值 22；折叠子技能树 1 行） |
 | 520 行连续滚动帧率（Chromium headless，3s） | ≥ 55 fps | **59.0 fps**（p95 帧间隔 16.8 ms；长任务计数 0） |
 | 首次全量扫描（合成 500 技能 / 1,000 子技能） | ≤ 3.0 s | **295 ms** |
 | 无变化增量扫描（合成 500 技能） | ≤ 500 ms | **227 ms**（updated_packs=0） |
 | 真实库首次全量扫描（96 技能 / 3,257 子技能） | 记录基线，≤ 8 s | **2,412 ms**（后台执行，不阻塞界面） |
 | 真实库无变化增量扫描 | ≤ 800 ms | **678 ms**（updated_packs=0） |
-| 冷启动到主窗口可交互（缓存态，5 次中位数，data 位于 exe 同目录） | ≤ 800 ms | **511.5 ms**（最大 517.5 ms；墙钟中位数 538.6 ms） |
+| 冷启动到主窗口可交互（缓存态，5 次中位数，data 位于 exe 同目录） | ≤ 800 ms | **352.1 ms**（V1.2.0 空库，最大 359.5 ms，墙钟中位数 376.5 ms；V1.1.0 在 96 技能真实库为 511.5 ms） |
 | 首次启动（空库导入旧元数据并触发首扫，不计入冷启动） | — | 约 1.3–2.0 s 进入可交互（含首次依赖探测） |
 
 > 完整命令与输出见下方「验收记录」；所有数字以可复现命令为准，不用营销性描述替代测量。
@@ -166,14 +211,14 @@ npm run dev   # http://127.0.0.1:1420
 - **只读探查**：探查只返回允许根（目标目录、`.system`、受控插件/连接器根）内的 `SKILL.md`；`get_probed_skill_document` 再次 canonicalize 并校验前缀，越界/外部链接返回 `PATH_ESCAPE`；不存在修改或删除内置技能的命令。
 - **安装与更新输入校验**：ZIP 只读解析拒绝绝对路径、`..` 与盘符组件（zip-slip），限制体积与文件数；技能更新先备份再替换、失败回滚；应用更新仅允许下载白名单域名上的 `.exe/.zip`、安全文件名、≤300 MB，自动安装只接受 `<data_dir>/updates/` 内且扩展名为 `.exe` 的文件。
 - **只读技能、不执行脚本**：V1 不提供技能脚本执行入口、终端或文件写入；`SKILL.md` 用安全 Markdown 渲染器输出 React 节点，不注入原始 HTML，不加载远程图片。
-- **网络边界**：不监听任何端口。联网仅发生在：用户点击检查更新/更新技能/自动检查开关开启且空闲 5 秒后（GitHub Atom 提交订阅、GitHub Releases API、codeload zip 下载），以及用户点击「打开官方仓库/安装页/Release 页面」后交给系统浏览器。应用不会自动上传技能内容或任何本地数据；AI 提示词只复制到剪贴板。
+- **网络边界**：不监听任何端口。联网仅发生在：用户点击检查更新/更新技能/GitHub 链接安装/从链接探查/自动检查开关开启且空闲 5 秒后（GitHub Atom 提交订阅、GitHub API/仓库页面、codeload zip 下载），以及用户点击「打开官方仓库/安装页/Release 页面」后交给系统浏览器。需要代理访问 GitHub 的网络会自动使用环境变量（`HTTPS_PROXY`/`ALL_PROXY` 等）或 Windows 系统代理（Internet Settings 注册表），不写入日志；应用不会自动上传技能内容或任何本地数据；AI 提示词只复制到剪贴板。
 - **数据本地化**：数据库、设置、WebView 数据、更新包都在安装目录 `data/`；`localStorage` 仅保存 `sm.theme`；不收集 API Key/凭据。
 - **启发式审计不是安全保证**：8 条规则（远程管道执行、动态代码执行、破坏性文件操作、硬编码密钥、凭据访问、指令覆盖话术、混淆载荷、网络访问）是离线文本匹配，可能误报或漏报，**不自动阻断**任何操作。请结合原文、脚本与「AI 安全复核提示词」人工复核。
 - 发现漏洞请不要公开提交可利用细节，见 [`SECURITY.md`](SECURITY.md)。
 
 ## 平台支持
 
-- **V1.1.0 官方支持**：Windows 10/11 x64。
+- **V1.2.0 官方支持**：Windows 10/11 x64。
 - Rust 代码为 Unix 保留了符号链接分支以维持可编译性，但 macOS / Linux 未做构建与验收，不在 V1 承诺范围内。
 
 ## 从源码构建发布产物
@@ -192,8 +237,8 @@ npm run verify:release
 产物位置：
 
 - `src-tauri/target/release/skillmanager.exe`
-- `src-tauri/target/release/bundle/nsis/SkillManager_1.1.0_x64-setup.exe`
-- `release/portable/SkillManager_1.1.0_x64-portable.zip`（解压得到 `skillmanager.exe` + `WebView2Loader.dll` + `README-PORTABLE.txt` 三个散文件）与 `release/portable/SHA256SUMS.txt`
+- `src-tauri/target/release/bundle/nsis/SkillManager_1.2.0_x64-setup.exe`
+- `release/portable/SkillManager_1.2.0_x64-portable.zip`（解压得到 `skillmanager.exe` + `WebView2Loader.dll` + `README-PORTABLE.txt` 三个散文件）与 `release/portable/SHA256SUMS.txt`
 
 > 发布构建可通过编译期环境变量 `SKILLMANAGER_UPDATE_REPO` 写入应用默认更新源（GitHub Actions 使用 `${{ github.repository }}`）；当前仓库发布的 Windows 构建默认指向 `divemeow/skillmanager`，用户仍可在「设置 → 应用更新」中修改。
 
@@ -226,10 +271,10 @@ NO_BAT_LAUNCH_CHAIN dist_files=14 bundle_mode=tauri-csp-strict
 
 ```text
 clippy: Finished (0 warnings, -D warnings)
-test result: ok. 66 passed; 0 failed; 2 ignored (bench_scan_500, bench_real_scan)
+test result: ok. 76 passed; 0 failed; 2 ignored (bench_scan_500, bench_real_scan)
 ```
 
-覆盖：v1→v2 schema 迁移（含按 V1 建表后的原地升级）、单目录挂载与旧子技能链接清理、内置/同名重复跳过（内容一致与内容冲突）、依赖探测（`_deps` 路径优先与缺失状态）、分类器 13 类、资料与依赖手动编辑持久化、zip 导入与 zip-slip 拒绝、多目标批量挂载、偏好与 AppData 迁移、版本比较与更新资产选择。
+覆盖：v1→v2/v3 schema 迁移与元数据回填（含按 V1 建表后的原地升级）、单目录挂载与旧子技能链接清理、内置/同名重复跳过（内容一致与内容冲突）、依赖探测（`_deps` 路径优先与缺失状态）、分类器 13 类、元数据/官方链接编辑与依赖持久化、批量 ZIP 安装与部分失败隔离、GitHub 链接解析与非法链接拒绝、GitHub HTML 元数据回退解析、系统代理设置规范化、批量元数据导入失败隔离、zip 导入与 zip-slip 拒绝、多目标批量挂载、偏好与 AppData 迁移、版本比较与更新资产选择。
 
 ### 3. 扫描基准（release）
 
@@ -262,17 +307,18 @@ tree_view: rows=1, collapsedHint=true (子技能目录默认折叠)
 UI_BENCH_OK rows_mounted_max=22 avg_fps=59.0 p95_frame_ms=16.8 long_tasks=0 (timer-lag>100ms) tree_rows=1
 ```
 
-### 6. 发布产物与真实 `.exe` E2E
+### 6. 发布产物与真实 `.exe` E2E（V1.2.0）
 
 ```text
 # npm run tauri build && npm run package:portable && npm run verify:release
-skillmanager.exe                          11,992,064 bytes
-SkillManager_1.1.0_x64-setup.exe          6,089,871 bytes (NSIS，自动包含 WebView2Loader.dll)
-SkillManager_1.1.0_x64-portable.zip       5,385,740 bytes (exe + WebView2Loader.dll + README-PORTABLE.txt)
-RELEASE_CHAIN_OK version=1.1.0 ... dynamic_webview2_loader=true installer=...\SkillManager_1.1.0_x64-setup.exe
+skillmanager.exe                          12,169,728 bytes
+SkillManager_1.2.0_x64-setup.exe          6,147,100 bytes (NSIS，自动包含 WebView2Loader.dll)
+SkillManager_1.2.0_x64-portable.zip       5,461,583 bytes (exe + WebView2Loader.dll + README-PORTABLE.txt)
+RELEASE_CHAIN_OK version=1.2.0 ... dynamic_webview2_loader=true installer=...\SkillManager_1.2.0_x64-setup.exe
 ```
 
-- **便携 zip 散文件目录**：解压后仅含 `skillmanager.exe`、`WebView2Loader.dll`、`README-PORTABLE.txt`（无 `.bat`、Python、Node，非自解压），对其 `skillmanager.exe` 运行 `node scripts/e2e-real.mjs --exe ...` → `E2E_REAL_OK`。
+- **V1.2.0 新功能真实 exe 冒烟（2026-12-20，隔离安装目录 + WebView2 CDP）**：`multi_zip_install`（一次安装 2 个 ZIP）、`install_auto_description` / `install_auto_version_license`（从根 SKILL.md 初始化）、`probe_description` / `probe_branch_license`（从 GitHub 链接探查，走系统代理）、`metadata_and_link_saved`、`folder_install`、`batch_metadata_import_partial` / `batch_metadata_applied`、`github_link_install` / `github_link_source_registered` 全部通过（`V12_SMOKE_OK`）；另以 `measure-startup.mjs --runs 5` 测得 V1.2.0 空库冷启动中位数 352.1 ms。
+- **便携 zip 散文件目录（V1.1.0 历史记录）**：解压后仅含 `skillmanager.exe`、`WebView2Loader.dll`、`README-PORTABLE.txt`（无 `.bat`、Python、Node，非自解压），对其 `skillmanager.exe` 运行 `node scripts/e2e-real.mjs --exe ...` → `E2E_REAL_OK`。
 - **NSIS 安装器**：`/S /D=...` 静默安装到隔离目录，产物含 `skillmanager.exe`、`WebView2Loader.dll`、`uninstall.exe`；对安装后的 exe 运行同一 E2E → `E2E_REAL_OK`，随后静默卸载清理。
 - **E2E 实测项（`npm run e2e:real`，真实 exe + WebView2 CDP，不接触真实智能体目录）**：
   - 把 exe 复制到隔离安装目录、不设置 `SKILLMANAGER_DATA_DIR`：验证数据库生成于 `<exe_dir>/data/skillmanager.db`、`data/webview/` 存在、未触发旧 AppData 迁移；
@@ -289,13 +335,13 @@ RELEASE_CHAIN_OK version=1.1.0 ... dynamic_webview2_loader=true installer=...\Sk
 
 ## 文档
 
-- [`SPEC.md`](SPEC.md) — 唯一真实数据源：架构、契约、性能、UI、安全、验收命令与 V1.1.0 增量规格 §13
+- [`SPEC.md`](SPEC.md) — 唯一真实数据源：架构、契约、性能、UI、安全、验收命令与 V1.1.0/V1.2.0 增量规格 §13/§14
 - [`DIAGNOSIS.md`](DIAGNOSIS.md) — 旧版现状诊断与架构决策依据
 - [`AGENTS.md`](AGENTS.md) — 给 AI 协作者的落地页
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) · [`SECURITY.md`](SECURITY.md) · [`CHANGELOG.md`](CHANGELOG.md)
 - [`.github/rulesets/`](.github/rulesets/README.md) — 文件化的分支保护规则集
 
-## 非目标（V1.1.0）
+## 非目标（V1.2.0）
 
 随包捆绑或自动安装 Python/Node 运行时、技能脚本执行、语义/向量检索、内置 LLM API Key 或自动上传技能内容、macOS/Linux 官方支持。理由与后续路径见 `SPEC.md §3`、`§10` 与 `§13`。
 

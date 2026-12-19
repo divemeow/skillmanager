@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FileArchive, FolderOpen, PackagePlus } from "lucide-react";
+import { FileArchive, FolderOpen, Github, PackagePlus } from "lucide-react";
 
 import { isTauriRuntime } from "@/lib/api";
+import type { InstallBatchResult, InstallInput } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { pendingKey, useAppStore } from "@/store/useAppStore";
 
-import { Button, Dialog, DialogContent, Input } from "./ui/primitives";
+import { Button, Dialog, DialogContent, Input, Textarea } from "./ui/primitives";
 
 const CATEGORY_CHOICES = [
   "文档办公",
@@ -24,67 +25,133 @@ const CATEGORY_CHOICES = [
   "综合合集",
 ];
 
+type ImportKind = "folder" | "zip" | "github";
+
+function cleanPath(raw: string): string {
+  return raw.trim().replace(/^["']+|["']+$/g, "").trim();
+}
+
+function parseSources(kind: ImportKind, text: string): string[] {
+  const parts =
+    kind === "github"
+      ? text.split(/[\s,，;；]+/)
+      : kind === "zip"
+        ? text.split(/\r?\n/)
+        : [text];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of parts) {
+    const value = cleanPath(part);
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out;
+}
+
 export default function ImportSkillDialog() {
   const open_ = useAppStore((s) => s.importOpen);
   const pending = useAppStore((s) => s.pending);
   const categories = useAppStore((s) => s.categories);
   const closeImport = useAppStore((s) => s.closeImport);
   const installSkill = useAppStore((s) => s.installSkill);
+  const installSkills = useAppStore((s) => s.installSkills);
 
-  const [kind, setKind] = useState<"folder" | "zip">("folder");
-  const [path, setPath] = useState("");
+  const [kind, setKind] = useState<ImportKind>("folder");
+  const [text, setText] = useState("");
   const [slug, setSlug] = useState("");
   const [category, setCategory] = useState("");
+  const [result, setResult] = useState<InstallBatchResult | null>(null);
 
   useEffect(() => {
     if (open_) {
       setKind("folder");
-      setPath("");
+      setText("");
       setSlug("");
       setCategory("");
+      setResult(null);
     }
   }, [open_]);
 
+  const sources = useMemo(() => parseSources(kind, text), [kind, text]);
   if (!open_) return null;
   const busy = Boolean(pending[pendingKey("install")]);
   const categoryOptions = Array.from(
     new Set([...CATEGORY_CHOICES, ...categories.map((c) => c.name)]),
   );
+  const isBatch = sources.length > 1;
 
   const pick = async () => {
     if (!isTauriRuntime()) return;
     try {
-      const selected = await open(
+      const selected =
         kind === "folder"
-          ? { directory: true, multiple: false, title: "选择包含 SKILL.md 的技能文件夹" }
-          : {
-              directory: false,
+          ? await open({
+              directory: true,
               multiple: false,
-              title: "选择技能 ZIP 压缩包",
+              title: "选择包含 SKILL.md 的技能文件夹",
+            })
+          : await open({
+              directory: false,
+              multiple: true,
+              title: "选择技能 ZIP 压缩包（可多选）",
               filters: [{ name: "ZIP 压缩包", extensions: ["zip"] }],
-            },
-      );
-      if (typeof selected === "string" && selected) setPath(selected);
+            });
+      if (Array.isArray(selected)) setText(selected.join("\n"));
+      else if (typeof selected === "string" && selected) setText(selected);
     } catch {
       // Cancelled or dialog unavailable; manual path input remains usable.
     }
   };
 
   const submit = async () => {
-    if (!path.trim() || busy) return;
-    const ok = await installSkill({
+    if (sources.length === 0 || busy) return;
+    setResult(null);
+    const categoryValue = category.trim() || undefined;
+    if (sources.length === 1) {
+      const ok = await installSkill({
+        kind,
+        path: sources[0],
+        slug: slug.trim() || undefined,
+        category: categoryValue,
+      });
+      if (ok) closeImport();
+      return;
+    }
+    const inputs: InstallInput[] = sources.map((path) => ({
       kind,
-      path: path.trim(),
-      slug: slug.trim() || undefined,
-      category: category.trim() || undefined,
-    });
-    if (ok) closeImport();
+      path,
+      category: categoryValue,
+    }));
+    const batch = await installSkills(inputs);
+    if (!batch) return;
+    setResult(batch);
+    if (batch.failed.length === 0 && batch.succeeded.length > 0) closeImport();
   };
+
+  const pathLabel =
+    kind === "folder"
+      ? "文件夹路径"
+      : kind === "zip"
+        ? "ZIP 文件路径（可多选，每行一个）"
+        : "GitHub 仓库链接（每行一个）";
+  const placeholder =
+    kind === "folder"
+      ? "例如 D:\\Skills\\my-skill"
+      : kind === "zip"
+        ? "例如 D:\\Downloads\\skill-a.zip\nD:\\Downloads\\skill-b.zip"
+        : "例如 https://github.com/owner/repo\nhttps://github.com/owner/repo/tree/main/skills/my-skill";
+  const helper =
+    kind === "folder"
+      ? "只需包含至少一个 SKILL.md；自动过滤 .git、node_modules、__MACOSX，最大 200 MB / 20,000 个文件。"
+      : kind === "zip"
+        ? "支持一次选择多个 ZIP；每个包自动过滤 .git、node_modules、__MACOSX，拒绝越界路径，最大 200 MB / 20,000 个文件。"
+        : "每行一个 GitHub 仓库链接，也可在链接后附加 /tree/<分支>/<子目录>。应用会下载仓库 ZIP 安装并自动登记来源，便于后续检查更新。";
 
   return (
     <Dialog open onOpenChange={(next) => !next && !busy && closeImport()}>
       <DialogContent
-        className="w-[min(92vw,560px)]"
+        className="w-[min(94vw,620px)]"
         title={
           <span className="flex items-center gap-2">
             <span className="grid size-7 place-items-center rounded-lg bg-accent text-accent-foreground">
@@ -93,16 +160,17 @@ export default function ImportSkillDialog() {
             安装技能
           </span>
         }
-        description="从本地文件夹或 ZIP 压缩包复制一个技能到 vault/_packs/<名称>，不会修改来源，也不会覆盖已有同名技能。"
+        description="从本地文件夹、一个或多个 ZIP 压缩包、或 GitHub 仓库链接安装技能到 vault/_packs/<名称>，不会修改来源，也不会覆盖已有同名技能。"
       >
         <div className="space-y-4">
           <div>
             <div className="mb-1.5 text-xs font-medium">来源类型</div>
-            <div className="grid grid-cols-2 gap-2" role="group" aria-label="来源类型">
+            <div className="grid grid-cols-3 gap-2" role="group" aria-label="来源类型">
               {(
                 [
                   { value: "folder", label: "本地文件夹", icon: FolderOpen },
                   { value: "zip", label: "ZIP 压缩包", icon: FileArchive },
+                  { value: "github", label: "GitHub 链接", icon: Github },
                 ] as const
               ).map((option) => {
                 const active = kind === option.value;
@@ -113,7 +181,9 @@ export default function ImportSkillDialog() {
                     aria-pressed={active}
                     onClick={() => {
                       setKind(option.value);
-                      setPath("");
+                      setText("");
+                      setSlug("");
+                      setResult(null);
                     }}
                     className={cn(
                       "flex h-9 items-center justify-center gap-1.5 rounded-lg border text-[12.5px] font-medium outline-none transition focus-visible:ring-2 focus-visible:ring-ring/60",
@@ -131,46 +201,62 @@ export default function ImportSkillDialog() {
           </div>
 
           <div>
-            <label htmlFor="import-path" className="mb-1.5 block text-xs font-medium">
-              {kind === "folder" ? "文件夹路径" : "ZIP 文件路径"}
-            </label>
-            <div className="flex gap-2">
-              <Input
-                id="import-path"
-                value={path}
-                onChange={(event) => setPath(event.target.value)}
-                placeholder={kind === "folder" ? "例如 D:\\Skills\\my-skill" : "例如 D:\\Downloads\\my-skill.zip"}
-                className="h-9 font-mono text-xs"
-                spellCheck={false}
-              />
-              {isTauriRuntime() && (
-                <Button variant="outline" size="lg" onClick={() => void pick()}>
-                  <FolderOpen className="size-4" aria-hidden="true" />
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label htmlFor="import-path" className="text-xs font-medium">
+                {pathLabel}
+              </label>
+              {isTauriRuntime() && kind !== "github" && (
+                <Button variant="outline" size="sm" className="h-7" onClick={() => void pick()}>
+                  <FolderOpen className="size-3.5" aria-hidden="true" />
                   选择…
                 </Button>
               )}
             </div>
-            <div className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-              只需包含至少一个 SKILL.md；自动过滤 .git、node_modules、__MACOSX，ZIP 拒绝越界路径，最大 200 MB / 20,000 个文件。
-            </div>
+            {kind === "folder" ? (
+              <Input
+                id="import-path"
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+                placeholder={placeholder}
+                className="h-9 font-mono text-xs"
+                spellCheck={false}
+              />
+            ) : (
+              <Textarea
+                id="import-path"
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+                placeholder={placeholder}
+                rows={kind === "zip" ? 4 : 3}
+                className="font-mono text-xs leading-relaxed"
+                spellCheck={false}
+              />
+            )}
+            <div className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">{helper}</div>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor="import-slug" className="mb-1.5 block text-xs font-medium">
-                目录名称（可选）
-              </label>
-              <Input
-                id="import-slug"
-                value={slug}
-                onChange={(event) => setSlug(event.target.value)}
-                placeholder="留空则用 SKILL.md 的 name"
-                className="h-8 font-mono text-xs"
-                maxLength={80}
-                spellCheck={false}
-              />
-            </div>
-            <div>
+            {!isBatch && (
+              <div>
+                <label htmlFor="import-slug" className="mb-1.5 block text-xs font-medium">
+                  目录名称（可选）
+                </label>
+                <Input
+                  id="import-slug"
+                  value={slug}
+                  onChange={(event) => setSlug(event.target.value)}
+                  placeholder={
+                    kind === "github"
+                      ? "留空则用 SKILL.md 的 name 或仓库名"
+                      : "留空则用 SKILL.md 的 name"
+                  }
+                  className="h-8 font-mono text-xs"
+                  maxLength={80}
+                  spellCheck={false}
+                />
+              </div>
+            )}
+            <div className={cn(isBatch && "sm:col-span-2")}>
               <label htmlFor="import-category" className="mb-1.5 block text-xs font-medium">
                 分类（可选）
               </label>
@@ -190,8 +276,29 @@ export default function ImportSkillDialog() {
             </div>
           </div>
 
+          {isBatch && (
+            <div className="rounded-xl border border-border/75 bg-muted/40 px-3.5 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
+              已识别 {sources.length} 个来源，将按顺序逐个安装；目录名自动取 SKILL.md 的 name、ZIP 文件名或仓库/子目录名，同名冲突或无效来源会单独失败，不影响其它技能。
+            </div>
+          )}
+
+          {result && (
+            <div className="space-y-1.5 rounded-xl border border-border/75 bg-background/45 p-3 text-[11.5px] leading-relaxed">
+              {result.succeeded.length > 0 && (
+                <div className="text-success">
+                  已安装 {result.succeeded.length} 个：{result.succeeded.map((item) => item.slug).join("、")}
+                </div>
+              )}
+              {result.failed.map((item, index) => (
+                <div key={`${item.source}-${index}`} className="break-all text-risk-high">
+                  失败：{item.source} — {item.error.message}
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="rounded-xl border border-border/75 bg-muted/40 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
-            安装完成后会自动增量扫描并选中新技能。新安装的技能默认<strong className="font-medium text-foreground/85">没有中文概述</strong>，可在右侧概览中手动填写或复制 AI 补全提示词补全。
+            安装完成后会自动增量扫描并选中新技能。新安装的技能的元数据/官方链接可能为空，可在右侧「编辑资料与依赖」手动填写，或通过顶栏「批量元数据」导入 AI 生成的 JSON。
           </div>
         </div>
 
@@ -199,9 +306,9 @@ export default function ImportSkillDialog() {
           <Button variant="outline" disabled={busy} onClick={closeImport}>
             取消
           </Button>
-          <Button loading={busy} disabled={!path.trim()} onClick={() => void submit()}>
+          <Button loading={busy} disabled={sources.length === 0} onClick={() => void submit()}>
             <PackagePlus className="size-3.5" aria-hidden="true" />
-            安装技能
+            {isBatch ? `安装 ${sources.length} 个技能` : "安装技能"}
           </Button>
         </div>
       </DialogContent>

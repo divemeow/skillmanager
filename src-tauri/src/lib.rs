@@ -14,6 +14,7 @@ pub mod paths;
 pub mod probe;
 pub mod runtime_deps;
 pub mod scanner;
+pub mod sources;
 pub mod state;
 pub mod updates;
 pub mod watcher;
@@ -123,6 +124,10 @@ pub fn run() {
             commands::reclassify_all,
             commands::update_prefs,
             commands::install_skill,
+            commands::install_skills_batch,
+            commands::probe_source_metadata,
+            commands::import_skill_metadata,
+            commands::read_metadata_file,
             commands::probe_agents,
             commands::get_probed_skill_document,
             commands::check_skill_update,

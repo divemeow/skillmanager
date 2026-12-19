@@ -4,9 +4,9 @@
 
 ## 项目概览
 
-**SkillManager V1.1.0** 是一个 Windows 桌面应用：用一个原生窗口管理本地 AI Agent 技能（`vault/_packs/<slug>/…/SKILL.md`）。顶层目录是「技能」，其内部任意层级的 `SKILL.md` 是「子技能」（数据库/命令内部仍沿用 `packs` 等历史命名，用户可见文案一律用「技能 / 子技能」）。每个顶层技能在目标目录只创建一条目录联接，可同时挂载到顶栏多选的多个智能体目标；并提供只读探查、内置/重复跳过、依赖探测、分类与资料编辑、技能安装/更新、应用自更新与启发式安全审计。
+**SkillManager V1.2.0** 是一个 Windows 桌面应用：用一个原生窗口管理本地 AI Agent 技能（`vault/_packs/<slug>/…/SKILL.md`）。顶层目录是「技能」，其内部任意层级的 `SKILL.md` 是「子技能」（数据库/命令内部仍沿用 `packs` 等历史命名，用户可见文案一律用「技能 / 子技能」）。每个顶层技能在目标目录只创建一条目录联接，可同时挂载到顶栏多选的多个智能体目标；并提供只读探查、内置/重复跳过、依赖探测、分类与资料编辑、技能安装/更新、应用自更新与启发式安全审计。
 
-- **唯一真理源**：`SPEC.md`（条款编号如 §4.4、§6.2；V1.1.0 增量规格见 §13，冲突时以 §13 为准）。代码是生成物。
+- **唯一真理源**：`SPEC.md`（条款编号如 §4.4、§6.2；V1.1.0 / V1.2.0 增量规格见 §13 / §14，冲突时以 §14 为准）。代码是生成物。
 - **AI 辅助声明**：本项目代码由 AI 辅助生成（DeepSeek V4.1 Flash 1214 + Claude 客户端 / Claude Code），并经维护者审阅、测试与验证；详见 `README.md`。
 - **开源协议**：MIT OR Apache-2.0 双协议（`LICENSE-MIT`、`LICENSE-APACHE`），`package.json` / `Cargo.toml` 的 `license` 字段同步保持一致。
 - **历史诊断**：`DIAGNOSIS.md` 解释了为什么重写、为什么这样分层。
@@ -22,12 +22,13 @@ Rust 后端（src-tauri/src/）—— 唯一安全边界
   scanner.rs      rayon 按包并行 + ignore 遍历 + mtime 指纹增量 + frontmatter/脚本/审计
   audit.rs        8 条启发式规则（只读，不执行脚本）
   classify.rs     13 类分类体系 + 适用智能体/模型标签规则
-  db.rs           SQLite（WAL）+ FTS5(trigram) 查询、详情、prefs、schema v2 迁移、技能资料/更新记录
+  db.rs           SQLite（WAL）+ FTS5(trigram) 查询、详情、prefs、schema v3 迁移、元数据/批量导入/更新记录
   mounts.rs       单目录挂载（顶层联接）；重复/内置预检跳过；依赖先序、幂等、回滚、拒绝覆盖
   probe.rs        只读探查内置/插件/已有技能 + 重复检测（规范化 SHA-256）+ 只读文档读取
   runtime_deps.rs 本机运行环境依赖探测（PATH/_deps/Python importlib.metadata/浏览器/账号）
-  install.rs      文件夹/ZIP 安全导入（zip-slip 拒绝、staging、原子 rename）
-  updates.rs      技能更新（GitHub Atom + codeload zip + 备份替换）与应用自更新（GitHub Releases）
+  install.rs      文件夹/多 ZIP/GitHub 安全导入（zip-slip 拒绝、staging、批量、原子 rename）
+  sources.rs      GitHub/官网来源链接解析与校验
+  updates.rs      技能更新（GitHub Atom + codeload zip + 备份替换）、应用自更新与 GitHub 仓库元数据探查
   legacy.rs       首次空库只读导入 V0.1.8 JSON 元数据（也识别 _archive/legacy-v0.1.8/）
   state.rs / watcher.rs / commands.rs / lib.rs
         ▼
@@ -111,12 +112,12 @@ npm run tauri dev          # 开发运行（无 Tauri 时可用 npm run dev 在�
 │  ├─ store/      useAppStore.ts
 │  ├─ components/ TitleBar TargetBar Sidebar DetailPane OverviewPanel EditProfileDialog
 │  │              SkillDocPanel(lazy) SecurityPanel(lazy) SettingsDialog(lazy) ProbePanel(lazy)
-│  │              ImportSkillDialog(lazy) DuplicateSkipDialog Onboarding ConfirmDialog Toaster BrandMark
+│  │              ImportSkillDialog(lazy) MetadataImportDialog(lazy) DuplicateSkipDialog Onboarding ConfirmDialog Toaster BrandMark
 │  │              ui/primitives.tsx
 │  └─ test/setup.ts + 同目录 *.test.ts(x)
 ├─ src-tauri/
 │  ├─ Cargo.toml build.rs tauri.conf.json capabilities/default.json icons/
-│  └─ src/ main.rs lib.rs error.rs models.rs paths.rs frontmatter.rs audit.rs scanner.rs
+│  └─ src/ main.rs lib.rs error.rs models.rs paths.rs sources.rs frontmatter.rs audit.rs scanner.rs
 │          classify.rs db.rs legacy.rs deps.rs agents.rs mounts.rs probe.rs runtime_deps.rs
 │          install.rs updates.rs state.rs watcher.rs commands.rs
 ├─ scripts/
@@ -147,5 +148,6 @@ npm run tauri dev          # 开发运行（无 Tauri 时可用 npm run dev 在�
 - **新增审计规则**：`audit.rs`（含测试与脱敏）→ SPEC §4.5 → `SecurityPanel` 展示会自动读取 `ruleId/title/severity`。
 - **运行环境依赖**：`runtime_deps.rs::EXT` 注册表（`slug/kind/name/why`）+ `install_command`/`resolve_url` 映射；不执行安装、不修改系统。
 - **分类/标签**：`classify.rs::CATEGORIES`、`LEGACY_CATEGORY`、`KEYWORD_RULES`；同步测试与 SPEC §13.6。
-- **新增界面面板**：放 `src/components/`，体积较大用 `React.lazy` 并在 App 的 Suspense 中按需挂载；`npm run size` 验证首屏预算（当前 5 个懒加载 chunk 计入 `check-bundle.mjs` 列表）。
+- **新增界面面板**：放 `src/components/`，体积较大用 `React.lazy` 并在 App 的 Suspense 中按需挂载；`npm run size` 验证首屏预算（当前 6 个懒加载 chunk 计入 `check-bundle.mjs` 列表）。
+- **来源链接与元数据导入**：GitHub/普通官网链接统一由 `sources.rs::resolve_source_fields` 校验规范化；`update_skill_profile` 的可选 `metadata` 与 `import_skill_metadata` 的条目都走同一套分类/标签/依赖/来源校验，错误按条目隔离；批量安装见 `install::prepare_install` + `finish_prepared_batch`（网络准备不持核心锁）。
 - **发布**：更新三处版本号（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`）与 `scripts/verify-release.mjs` 的版本断言 → CHANGELOG → `npm run tauri build` → `package:portable` → `verify:release` → git tag。

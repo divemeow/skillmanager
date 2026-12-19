@@ -13,7 +13,9 @@ import type {
   DuplicateSkip,
   FilterCounts,
   FilterMode,
+  InstallBatchResult,
   InstallInput,
+  MetadataImportResult,
   PackDetail,
   PackListItem,
   Prefs,
@@ -166,6 +168,7 @@ interface AppStore {
   duplicateDialog: DuplicateSkip[] | null;
   settingsOpen: boolean;
   importOpen: boolean;
+  metadataOpen: boolean;
   editProfileOpen: boolean;
   probeOpen: boolean;
   probes: AgentProbe[] | null;
@@ -197,10 +200,14 @@ interface AppStore {
   updateSkillProfile: (input: SkillProfileInput) => Promise<boolean>;
   reclassifyAll: () => Promise<void>;
   installSkill: (input: InstallInput) => Promise<boolean>;
+  installSkills: (inputs: InstallInput[]) => Promise<InstallBatchResult | null>;
+  importMetadata: (json: string) => Promise<MetadataImportResult | null>;
   openSettings: () => Promise<void>;
   closeSettings: () => void;
   openImport: () => void;
   closeImport: () => void;
+  openMetadataImport: () => void;
+  closeMetadataImport: () => void;
   openEditProfile: () => void;
   closeEditProfile: () => void;
   openProbe: () => Promise<void>;
@@ -357,7 +364,7 @@ export const useAppStore = create<AppStore>((set, get) => {
   const store: AppStore = {
     booted: false,
     bootError: null,
-    version: "1.1.0",
+    version: "1.2.0",
     workspace: null,
     dataDir: "",
     agents: [],
@@ -402,6 +409,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     duplicateDialog: null,
     settingsOpen: false,
     importOpen: false,
+    metadataOpen: false,
     editProfileOpen: false,
     probeOpen: false,
     probes: null,
@@ -765,7 +773,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       set((s) => ({ pending: { ...s.pending, [key]: true } }));
       try {
         await api.updateSkillProfile(input);
-        get().addToast("success", "技能资料已保存", "分类、适用标签与依赖已标记为手动维护，扫描不会覆盖。");
+        get().addToast("success", "技能资料已保存", "元数据、分类、适用标签与依赖已标记为手动维护，扫描不会覆盖。");
         set({ editProfileOpen: false });
         await reloadAfterMutation();
         return true;
@@ -822,6 +830,61 @@ export const useAppStore = create<AppStore>((set, get) => {
       }
     },
 
+    installSkills: async (inputs) => {
+      const key = pendingKey("install");
+      if (get().pending[key]) return null;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const result = await api.installSkills(inputs);
+        const okCount = result.succeeded.length;
+        const failCount = result.failed.length;
+        if (okCount > 0) {
+          get().addToast(
+            failCount ? "info" : "success",
+            failCount ? "批量安装部分完成" : "批量安装完成",
+            `成功安装 ${okCount} 个技能${failCount ? ` · 失败 ${failCount} 个` : ""}`,
+          );
+          set({ query: "", filter: "all", category: null, selection: [] });
+          await get().refreshBootstrap();
+          await get().loadListNow({ silent: true });
+          const first = result.succeeded[0];
+          if (first) await get().selectPack(first.slug);
+        } else if (failCount > 0) {
+          get().addToast("error", "批量安装失败", `全部 ${failCount} 个来源都未能安装，请查看详细错误。`);
+        }
+        return result;
+      } catch (error) {
+        get().addToast("error", "批量安装失败", errorMessage(error));
+        return null;
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    importMetadata: async (json) => {
+      const key = pendingKey("metadataImport");
+      if (get().pending[key]) return null;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const result = await api.importSkillMetadata(json);
+        const failCount = result.failed.length;
+        if (result.succeeded.length > 0) {
+          await reloadAfterMutation();
+        }
+        get().addToast(
+          failCount ? "info" : "success",
+          failCount ? "元数据导入部分完成" : "元数据导入完成",
+          `更新 ${result.succeeded.length} 个技能${failCount ? ` · 失败 ${failCount} 个` : ""}`,
+        );
+        return result;
+      } catch (error) {
+        get().addToast("error", "元数据导入失败", errorMessage(error));
+        return null;
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
     openSettings: async () => {
       set({ settingsOpen: true });
       try {
@@ -834,6 +897,8 @@ export const useAppStore = create<AppStore>((set, get) => {
     closeSettings: () => set({ settingsOpen: false }),
     openImport: () => set({ importOpen: true }),
     closeImport: () => set({ importOpen: false }),
+    openMetadataImport: () => set({ metadataOpen: true }),
+    closeMetadataImport: () => set({ metadataOpen: false }),
     openEditProfile: () => set({ editProfileOpen: true }),
     closeEditProfile: () => set({ editProfileOpen: false }),
 

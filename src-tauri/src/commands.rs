@@ -6,10 +6,12 @@ use crate::db;
 use crate::error::{codes, AppError, AppResult};
 use crate::legacy::import_legacy;
 use crate::models::{
-    AppUpdateInfo, AutoUpdateResult, BatchResult, Bootstrap, ClearResult, InstallInput,
-    InstallResult, ListQuery, PackDetail, PackListResponse, Prefs, ReclassifyResult, ScanStarted,
-    SkillDocument, SkillListResponse, SkillProfileInput, SkillProfileResult, SkillUpdateInfo,
-    SkillUpdateResult, StartupMetrics, StartupReport, SummaryResult,
+    AppUpdateInfo, AutoUpdateResult, BatchResult, Bootstrap, ClearResult, InstallBatchInput,
+    InstallBatchResult, InstallFailure, InstallInput, InstallResult, ListQuery,
+    MetadataImportInput, MetadataImportResult, PackDetail, PackListResponse, Prefs,
+    ReclassifyResult, ScanStarted, SkillDocument, SkillListResponse, SkillProfileInput,
+    SkillProfileResult, SkillUpdateInfo, SkillUpdateResult, SourceProbeInput, SourceProbeResult,
+    StartupMetrics, StartupReport, SummaryResult,
 };
 use crate::state::{report_ui_ready as write_ready, start_scan, AppState, CoreState, ScanMode};
 use crate::watcher;
@@ -88,6 +90,12 @@ pub struct SkillSlugInput {
 #[serde(rename_all = "camelCase")]
 pub struct AssetInput {
     pub asset_name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataFileInput {
+    pub path: String,
 }
 
 fn resolve_agent_ids(
@@ -319,15 +327,96 @@ pub async fn install_skill(
 ) -> AppResult<InstallResult> {
     let inner = state.inner.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut core = inner.core.lock();
-        let Some(ws) = core.workspace.clone() else {
-            return Err(AppError::workspace("尚未配置技能库 workspace"));
+        let ws = {
+            let core = inner.core.lock();
+            core.workspace
+                .clone()
+                .ok_or_else(|| AppError::workspace("尚未配置技能库 workspace"))?
         };
+        let prepared = crate::install::prepare_install(&ws, &input)?;
+        let mut core = inner.core.lock();
         let CoreState { db, agents, .. } = &mut *core;
-        crate::install::install_skill_from_source(db, &ws, agents, &input)
+        crate::install::install_prepared_single(db, &ws, agents, prepared)
     })
     .await
     .map_err(|e| AppError::internal(format!("安装技能失败：{e}")))?
+}
+
+#[tauri::command]
+pub async fn install_skills_batch(
+    state: State<'_, AppState>,
+    input: InstallBatchInput,
+) -> AppResult<InstallBatchResult> {
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let ws = {
+            let core = inner.core.lock();
+            core.workspace
+                .clone()
+                .ok_or_else(|| AppError::workspace("尚未配置技能库 workspace"))?
+        };
+        let mut prepared = Vec::new();
+        let mut failed: Vec<InstallFailure> = Vec::new();
+        for item in input.inputs {
+            match crate::install::prepare_install(&ws, &item) {
+                Ok(prepared_item) => prepared.push(prepared_item),
+                Err(error) => failed.push(InstallFailure {
+                    source: item.path,
+                    error,
+                }),
+            }
+        }
+        let mut core = inner.core.lock();
+        let CoreState { db, agents, .. } = &mut *core;
+        crate::install::finish_prepared_batch(db, &ws, agents, prepared, failed)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("批量安装技能失败：{e}")))?
+}
+
+#[tauri::command]
+pub async fn probe_source_metadata(input: SourceProbeInput) -> AppResult<SourceProbeResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::updates::probe_source_metadata(
+            &input.url,
+            input.branch.as_deref(),
+            input.subpath.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("探查元数据失败：{e}")))?
+}
+
+#[tauri::command]
+pub fn import_skill_metadata(
+    state: State<'_, AppState>,
+    input: MetadataImportInput,
+) -> AppResult<MetadataImportResult> {
+    let mut core = state.inner.core.lock();
+    db::import_skill_metadata_json(&mut core.db, &input.json)
+}
+
+#[tauri::command]
+pub fn read_metadata_file(input: MetadataFileInput) -> AppResult<String> {
+    let raw = input.path.trim();
+    if raw.is_empty() {
+        return Err(AppError::invalid("请选择 JSON 文件"));
+    }
+    let path = std::path::PathBuf::from(raw);
+    if !path.is_absolute() {
+        return Err(AppError::invalid("文件路径必须是绝对路径"));
+    }
+    let canonical = std::fs::canonicalize(&path)
+        .map_err(|_| AppError::not_found(format!("文件不存在：{raw}")))?;
+    let metadata = std::fs::metadata(&canonical)?;
+    if !metadata.is_file() {
+        return Err(AppError::invalid("选择的路径不是文件"));
+    }
+    if metadata.len() > 2 * 1024 * 1024 {
+        return Err(AppError::invalid("元数据 JSON 文件过大（最多 2MB）"));
+    }
+    std::fs::read_to_string(&canonical)
+        .map_err(|err| AppError::io(format!("读取 JSON 文件失败：{err}")))
 }
 
 #[tauri::command]

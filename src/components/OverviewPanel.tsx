@@ -658,6 +658,10 @@ export function OverviewPanel() {
               </Badge>
             )}
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              <Button variant="outline" size="sm" onClick={openEditProfile}>
+                <Pencil className="size-3.5" aria-hidden="true" />
+                编辑来源
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
@@ -732,13 +736,32 @@ export function OverviewPanel() {
           ) : (
             <div className="rounded-xl border border-dashed border-border bg-background/35 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
               该技能没有登记 GitHub 来源仓库（可能是本地导入或旧版元数据缺失来源），无法在线检查更新。
-              <button
-                type="button"
-                onClick={openImport}
-                className="ml-2 text-primary underline-offset-2 hover:underline"
-              >
-                安装本地技能
-              </button>
+              {pack.url && (
+                <button
+                  type="button"
+                  onClick={() => openExternal(pack.url)}
+                  className="ml-2 inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline"
+                >
+                  打开官方链接
+                  <ExternalLink className="size-3" aria-hidden="true" />
+                </button>
+              )}
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={openEditProfile}
+                  className="text-primary underline-offset-2 hover:underline"
+                >
+                  填写官方链接
+                </button>
+                <button
+                  type="button"
+                  onClick={openImport}
+                  className="text-primary underline-offset-2 hover:underline"
+                >
+                  从 GitHub 链接或本地安装技能
+                </button>
+              </div>
             </div>
           )}
         </section>

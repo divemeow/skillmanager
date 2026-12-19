@@ -438,6 +438,25 @@ pub struct DependencyInput {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillMetadataInput {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub subpath: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillProfileInput {
@@ -449,6 +468,8 @@ pub struct SkillProfileInput {
     pub suitable_models: Vec<String>,
     #[serde(default)]
     pub dependencies: Vec<DependencyInput>,
+    #[serde(default)]
+    pub metadata: Option<SkillMetadataInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -474,11 +495,112 @@ pub struct InstallInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct InstallBatchInput {
+    pub inputs: Vec<InstallInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallFailure {
+    pub source: String,
+    pub error: AppError,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallBatchResult {
+    pub succeeded: Vec<InstallResult>,
+    pub failed: Vec<InstallFailure>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InstallResult {
     pub slug: String,
     pub name: String,
     pub sub_skills: usize,
     pub category: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillMetadataImportEntry {
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub suitable_agents: Option<Vec<String>>,
+    #[serde(default)]
+    pub suitable_models: Option<Vec<String>>,
+    #[serde(default)]
+    pub dependencies: Option<Vec<DependencyInput>>,
+    #[serde(
+        default,
+        alias = "source_url",
+        alias = "url",
+        alias = "repo_url",
+        alias = "link"
+    )]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub subpath: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataImportInput {
+    pub json: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataImportFailure {
+    pub slug: String,
+    pub error: AppError,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataImportResult {
+    pub succeeded: Vec<String>,
+    pub failed: Vec<MetadataImportFailure>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceProbeInput {
+    pub url: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub subpath: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceProbeResult {
+    pub repo: String,
+    pub url: String,
+    pub owner: String,
+    pub repo_slug: String,
+    pub branch: String,
+    pub subpath: String,
+    pub description: String,
+    pub license: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

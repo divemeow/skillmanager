@@ -19,6 +19,7 @@ describe("App end-to-end shell (mock backend)", () => {
       duplicateDialog: null,
       settingsOpen: false,
       importOpen: false,
+      metadataOpen: false,
       probeOpen: false,
       editProfileOpen: false,
       activeTab: "overview",

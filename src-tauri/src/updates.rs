@@ -18,13 +18,13 @@ use crate::install::{
 };
 use crate::models::{
     AppUpdateAsset, AppUpdateInfo, AutoUpdateResult, SkillUpdateCompleteEvent, SkillUpdateInfo,
-    SkillUpdateProgressEvent, SkillUpdateResult,
+    SkillUpdateProgressEvent, SkillUpdateResult, SourceProbeResult,
 };
 use crate::paths::{is_under, Workspace};
 use crate::state::AppStateInner;
 
 pub const MAX_APP_ASSET_BYTES: u64 = 300 * 1024 * 1024;
-const MAX_SKILL_ZIP_BYTES: u64 = 150 * 1024 * 1024;
+pub(crate) const MAX_SKILL_ZIP_BYTES: u64 = 150 * 1024 * 1024;
 const MAX_SKILL_EXTRACT_BYTES: u64 = 250 * 1024 * 1024;
 const MAX_SKILL_EXTRACT_FILES: usize = 30_000;
 
@@ -32,19 +32,158 @@ fn user_agent() -> String {
     format!("SkillManager/{}", env!("CARGO_PKG_VERSION"))
 }
 
-fn http_agent(connect_secs: u64, read_secs: u64) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+fn normalize_proxy(raw: &str) -> Option<String> {
+    let mut value = raw.trim().trim_matches('"').to_string();
+    if value.is_empty() {
+        return None;
+    }
+    if !value.contains("://") {
+        value = format!("http://{value}");
+    }
+    let lower = value.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn proxy_from_env() -> Option<String> {
+    for key in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            if let Some(proxy) = normalize_proxy(&value) {
+                return Some(proxy);
+            }
+        }
+    }
+    None
+}
+
+fn parse_proxy_server(server: &str) -> Option<String> {
+    let trimmed = server.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains('=') {
+        let pairs: Vec<(&str, &str)> = trimmed
+            .split(';')
+            .filter_map(|part| part.split_once('='))
+            .collect();
+        for key in ["https", "http", "socks"] {
+            if let Some((_, value)) = pairs
+                .iter()
+                .find(|(name, _)| name.trim().eq_ignore_ascii_case(key))
+            {
+                return normalize_proxy(value);
+            }
+        }
+        return None;
+    }
+    normalize_proxy(trimmed)
+}
+
+#[cfg(windows)]
+fn windows_system_proxy() -> Option<String> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
+        REG_SZ,
+    };
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    let key_path = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
+    let mut key: HKEY = std::ptr::null_mut();
+    let mut server = String::new();
+    unsafe {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, key_path.as_ptr(), 0, KEY_READ, &mut key) != 0 {
+            return None;
+        }
+        let mut enabled: u32 = 0;
+        let mut value_type: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let enable_name = wide("ProxyEnable");
+        let ok = RegQueryValueExW(
+            key,
+            enable_name.as_ptr(),
+            std::ptr::null(),
+            &mut value_type,
+            (&mut enabled as *mut u32).cast::<u8>(),
+            &mut size,
+        );
+        if ok != 0 || value_type != REG_DWORD || enabled == 0 {
+            RegCloseKey(key);
+            return None;
+        }
+        let server_name = wide("ProxyServer");
+        let mut size = 0u32;
+        if RegQueryValueExW(
+            key,
+            server_name.as_ptr(),
+            std::ptr::null(),
+            &mut value_type,
+            std::ptr::null_mut(),
+            &mut size,
+        ) == 0
+            && size > 0
+        {
+            let mut buffer = vec![0u16; (size as usize) / 2 + 2];
+            let mut buffer_size = (buffer.len() * 2) as u32;
+            if RegQueryValueExW(
+                key,
+                server_name.as_ptr(),
+                std::ptr::null(),
+                &mut value_type,
+                buffer.as_mut_ptr().cast::<u8>(),
+                &mut buffer_size,
+            ) == 0
+                && value_type == REG_SZ
+            {
+                let length = buffer
+                    .iter()
+                    .position(|&ch| ch == 0)
+                    .unwrap_or(buffer.len());
+                server = String::from_utf16_lossy(&buffer[..length]);
+            }
+        }
+        RegCloseKey(key);
+    }
+    parse_proxy_server(&server)
+}
+
+#[cfg(not(windows))]
+fn windows_system_proxy() -> Option<String> {
+    None
+}
+
+fn system_proxy_url() -> Option<String> {
+    proxy_from_env().or_else(windows_system_proxy)
+}
+
+pub(crate) fn http_agent(connect_secs: u64, read_secs: u64) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(connect_secs))
         .timeout_read(Duration::from_secs(read_secs))
-        .user_agent(&user_agent())
-        .build()
+        .user_agent(&user_agent());
+    if let Some(url) = system_proxy_url() {
+        if let Ok(proxy) = ureq::Proxy::new(&url) {
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder.build()
 }
 
 fn now_string() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-fn encode_segment(value: &str) -> String {
+pub(crate) fn encode_segment(value: &str) -> String {
     let mut out = String::new();
     for byte in value.as_bytes() {
         let ch = *byte as char;
@@ -122,7 +261,11 @@ pub fn parse_atom_head_sha(body: &str) -> Option<String> {
         .map(|caps| caps[1].to_lowercase())
 }
 
-fn fetch_remote_head(owner: &str, repo: &str, branch: &str) -> Result<(String, String), String> {
+pub(crate) fn fetch_remote_head(
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<(String, String), String> {
     let candidates: Vec<String> = if branch.trim().is_empty() || branch.eq_ignore_ascii_case("HEAD")
     {
         vec!["main".to_string(), "master".to_string()]
@@ -161,6 +304,194 @@ fn fetch_remote_head(owner: &str, repo: &str, branch: &str) -> Result<(String, S
         "无法访问 GitHub".to_string()
     } else {
         last_error
+    })
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GitHubRepoInfo {
+    pub description: String,
+    pub license: String,
+    pub default_branch: String,
+}
+
+pub(crate) fn fetch_github_repo_info(owner: &str, repo: &str) -> AppResult<GitHubRepoInfo> {
+    let url = format!(
+        "https://api.github.com/repos/{}/{}",
+        encode_segment(owner),
+        encode_segment(repo)
+    );
+    let agent = http_agent(8, 12);
+    let response = agent
+        .get(&url)
+        .set("Accept", "application/vnd.github+json")
+        .set("X-GitHub-Api-Version", "2022-11-28")
+        .call();
+    let value: serde_json::Value = match response {
+        Ok(resp) => resp
+            .into_json::<serde_json::Value>()
+            .map_err(|err| AppError::io(format!("解析 GitHub 仓库信息失败：{err}")))?,
+        Err(ureq::Error::Status(404, _)) => {
+            return Err(AppError::not_found("GitHub 仓库不存在或为私有仓库"));
+        }
+        Err(ureq::Error::Status(403 | 429, _)) => {
+            if let Ok(info) = fetch_github_repo_info_html(owner, repo) {
+                return Ok(info);
+            }
+            return Err(AppError::io(
+                "GitHub API 限流或拒绝访问（未登录约每小时 60 次），请稍后再试",
+            ));
+        }
+        Err(ureq::Error::Status(code, _)) => {
+            return Err(AppError::io(format!("GitHub 返回 HTTP {code}")));
+        }
+        Err(ureq::Error::Transport(transport)) => {
+            return Err(AppError::io(format!("网络不可达：{transport}")));
+        }
+    };
+    let description = value
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(2000)
+        .collect::<String>();
+    let license = value
+        .get("license")
+        .and_then(|license| {
+            license
+                .get("spdx_id")
+                .and_then(|v| v.as_str())
+                .or_else(|| license.get("name").and_then(|v| v.as_str()))
+        })
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let default_branch = value
+        .get("default_branch")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Ok(GitHubRepoInfo {
+        description,
+        license,
+        default_branch,
+    })
+}
+
+fn html_between<'a>(body: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let from = body.find(start)? + start.len();
+    let rest = &body[from..];
+    let to = rest.find(end)?;
+    Some(&rest[..to])
+}
+
+fn decode_html_entities(text: &str) -> String {
+    text.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+}
+
+fn parse_github_repo_html(body: &str, owner: &str, repo: &str) -> Option<GitHubRepoInfo> {
+    let raw_description = html_between(body, "<meta name=\"description\" content=\"", "\"")
+        .or_else(|| html_between(body, "<meta property=\"og:description\" content=\"", "\""));
+    let mut description = raw_description
+        .map(|value| decode_html_entities(value.trim()))
+        .unwrap_or_default();
+    let suffix = format!(" - {owner}/{repo}");
+    if let Some(stripped) = description.strip_suffix(&suffix) {
+        description = stripped.trim().to_string();
+    }
+    let description = description.chars().take(2000).collect::<String>();
+    let default_branch = html_between(body, "\"defaultBranch\":\"", "\"")
+        .map(|value| decode_html_entities(value.trim()))
+        .unwrap_or_default();
+    let license = html_between(body, "\"license\":{\"spdxId\":\"", "\"")
+        .map(|value| decode_html_entities(value.trim()))
+        .unwrap_or_default();
+    let license = if license.eq_ignore_ascii_case("NOASSERTION") {
+        String::new()
+    } else {
+        license
+    };
+    if description.is_empty() && default_branch.is_empty() && license.is_empty() {
+        return None;
+    }
+    Some(GitHubRepoInfo {
+        description,
+        license,
+        default_branch,
+    })
+}
+
+fn fetch_github_repo_info_html(owner: &str, repo: &str) -> AppResult<GitHubRepoInfo> {
+    let url = format!(
+        "https://github.com/{}/{}",
+        encode_segment(owner),
+        encode_segment(repo)
+    );
+    let response = http_agent(8, 12)
+        .get(&url)
+        .set("Accept", "text/html,application/xhtml+xml")
+        .call()
+        .map_err(|err| AppError::io(format!("读取 GitHub 仓库页面失败：{err}")))?;
+    let mut buf = Vec::new();
+    response
+        .into_reader()
+        .take(2 * 1024 * 1024)
+        .read_to_end(&mut buf)
+        .map_err(|err| AppError::io(format!("读取 GitHub 仓库页面失败：{err}")))?;
+    let body = String::from_utf8_lossy(&buf);
+    parse_github_repo_html(&body, owner, repo)
+        .ok_or_else(|| AppError::io("GitHub 仓库页面中没有可解析的元数据"))
+}
+
+pub fn probe_source_metadata(
+    url: &str,
+    branch_hint: Option<&str>,
+    subpath_hint: Option<&str>,
+) -> AppResult<SourceProbeResult> {
+    let gh = crate::sources::parse_github_url(url)?;
+    let info = fetch_github_repo_info(&gh.owner, &gh.repo)?;
+    let branch_hint = branch_hint.map(str::trim).unwrap_or("");
+    let subpath_hint = subpath_hint.unwrap_or("");
+    let (branch, subpath) = if !gh.branch.is_empty() {
+        crate::sources::normalize_branch_subpath(&gh.branch, &gh.subpath)?
+    } else {
+        let branch = if branch_hint.is_empty() {
+            info.default_branch.as_str()
+        } else {
+            branch_hint
+        };
+        crate::sources::normalize_branch_subpath(branch, subpath_hint)?
+    };
+    let license = if info.license.eq_ignore_ascii_case("NOASSERTION") {
+        String::new()
+    } else {
+        info.license
+    };
+    Ok(SourceProbeResult {
+        repo: format!("{}/{}", gh.owner, gh.repo),
+        url: gh.url,
+        owner: gh.owner,
+        repo_slug: gh.repo,
+        branch,
+        subpath,
+        description: info.description,
+        license,
+        message: if info.default_branch.is_empty() {
+            "已从 GitHub 获取仓库元数据".to_string()
+        } else {
+            format!(
+                "已从 GitHub 获取仓库元数据（默认分支 {}）",
+                info.default_branch
+            )
+        },
     })
 }
 
@@ -250,7 +581,7 @@ pub fn check_skill_update_remote(source: &PackSource, stored_sha: Option<&str>) 
     evaluate_skill_update(source, stored_sha, fetched, &checked_at)
 }
 
-fn download_url_to_file(
+pub(crate) fn download_url_to_file(
     url: &str,
     dest: &Path,
     max_bytes: u64,
@@ -861,6 +1192,37 @@ mod tests {
             url: "https://github.com/o/r".into(),
             version: version.into(),
         }
+    }
+
+    #[test]
+    fn system_proxy_settings_are_normalized_for_ureq() {
+        assert_eq!(
+            parse_proxy_server("127.0.0.1:10808"),
+            Some("http://127.0.0.1:10808".into())
+        );
+        assert_eq!(
+            parse_proxy_server("http=127.0.0.1:1;https=127.0.0.1:2"),
+            Some("http://127.0.0.1:2".into())
+        );
+        assert_eq!(
+            normalize_proxy("http://127.0.0.1:8080/"),
+            Some("http://127.0.0.1:8080/".into())
+        );
+        assert_eq!(normalize_proxy("socks5://127.0.0.1:1080"), None);
+        assert_eq!(parse_proxy_server(""), None);
+    }
+
+    #[test]
+    fn github_html_metadata_parser_extracts_description_branch_and_license() {
+        let html = r#"<html><head><meta name="description" content="An agentic skills framework &amp; methodology. - acme/skills"></head><body><script>{"defaultBranch":"trunk","license":{"spdxId":"MIT"}}</script></body></html>"#;
+        let info = parse_github_repo_html(html, "acme", "skills").unwrap();
+        assert_eq!(
+            info.description,
+            "An agentic skills framework & methodology."
+        );
+        assert_eq!(info.default_branch, "trunk");
+        assert_eq!(info.license, "MIT");
+        assert!(parse_github_repo_html("<html></html>", "acme", "skills").is_none());
     }
 
     #[test]

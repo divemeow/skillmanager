@@ -11,14 +11,16 @@ use crate::error::{AppError, AppResult};
 use crate::frontmatter::extract_headings;
 use crate::models::{
     AgentInfo, CategoryCount, DependencyItem, FilterCounts, Finding, FindingCounts, Frontmatter,
-    ListQuery, PackAgentState, PackDetail, PackDetailPack, PackListItem, PackListResponse, Prefs,
-    ScriptItem, SkillDocument, SkillListItem, SkillListResponse, SkillProfileInput,
+    ListQuery, MetadataImportFailure, MetadataImportResult, PackAgentState, PackDetail,
+    PackDetailPack, PackListItem, PackListResponse, Prefs, ScriptItem, SkillDocument,
+    SkillListItem, SkillListResponse, SkillMetadataImportEntry, SkillProfileInput,
     SkillProfileResult, SkillSummary, SkillUpdateInfo, Stats, SummaryResult,
 };
 use crate::paths::{escape_like, quote_fts};
 use crate::scanner::{assign_mounts, ScanOutcome, ScannedPack};
+use crate::sources::{normalize_branch_subpath, resolve_source_fields};
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -165,8 +167,9 @@ fn add_column_if_missing(
     Ok(())
 }
 
-/// Upgrades a V1.0.0 index (user_version = 1) in place: adds profile columns,
-/// dependency source and pack_updates, and reclassifies auto categories.
+/// Upgrades older indexes in place: adds profile columns, dependency source and
+/// pack_updates, reclassifies auto categories, and backfills empty pack metadata
+/// from the root/first SKILL.md rows captured by the scanner.
 pub fn migrate_schema(conn: &Connection) -> rusqlite::Result<()> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -245,6 +248,22 @@ pub fn migrate_schema(conn: &Connection) -> rusqlite::Result<()> {
             ],
         )?;
     }
+    // V1.2: backfill empty pack metadata from root/first SKILL.md frontmatter.
+    conn.execute_batch(
+        "UPDATE packs SET
+            description = CASE WHEN TRIM(description) = '' THEN COALESCE(
+                (SELECT s.description FROM skills s WHERE s.pack_slug = packs.slug
+                 ORDER BY CASE WHEN s.rel_dir = '.' THEN 0 ELSE 1 END, s.rel_dir LIMIT 1), ''
+            ) ELSE description END,
+            version = CASE WHEN TRIM(version) = '' THEN COALESCE(
+                (SELECT s.version FROM skills s WHERE s.pack_slug = packs.slug
+                 ORDER BY CASE WHEN s.rel_dir = '.' THEN 0 ELSE 1 END, s.rel_dir LIMIT 1), ''
+            ) ELSE version END,
+            license = CASE WHEN TRIM(license) = '' THEN COALESCE(
+                (SELECT s.license FROM skills s WHERE s.pack_slug = packs.slug
+                 ORDER BY CASE WHEN s.rel_dir = '.' THEN 0 ELSE 1 END, s.rel_dir LIMIT 1), ''
+            ) ELSE license END;",
+    )?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
@@ -390,7 +409,7 @@ pub fn get_skill_mounts(
     Ok((map, used))
 }
 
-fn rebuild_fts_pack(conn: &Connection, slug: &str) -> AppResult<()> {
+pub(crate) fn rebuild_fts_pack(conn: &Connection, slug: &str) -> AppResult<()> {
     conn.execute("DELETE FROM packs_fts WHERE pack_slug = ?1", params![slug])?;
     let pack: Option<(String, String, String)> = conn
         .query_row(
@@ -474,6 +493,16 @@ pub fn apply_scan(
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let tx = conn.transaction()?;
     for pack in &packs {
+        let root_skill = pack.skills.iter().find(|skill| skill.rel_dir == ".");
+        let initial_description = root_skill
+            .map(|skill| skill.description.clone())
+            .unwrap_or_default();
+        let initial_version = root_skill
+            .map(|skill| skill.version.clone())
+            .unwrap_or_default();
+        let initial_license = root_skill
+            .map(|skill| skill.license.clone())
+            .unwrap_or_default();
         let existing: Option<(String, String, String, String, String)> = tx
             .query_row(
                 "SELECT name, summary, description, category_source, profile_source FROM packs WHERE slug = ?1",
@@ -499,7 +528,7 @@ pub fn apply_scan(
                 (
                     initial_name,
                     String::new(),
-                    String::new(),
+                    initial_description.clone(),
                     "auto".to_string(),
                     "auto".to_string(),
                 )
@@ -534,10 +563,10 @@ pub fn apply_scan(
         );
         tx.execute(
             "INSERT INTO packs(
-                slug, name, kind, category, category_source, summary, description,
+                slug, name, kind, category, category_source, summary, description, version, license,
                 suitable_agents, suitable_models, profile_source,
                 skill_count, file_count, char_count, risk_level, risk_score, fingerprint, scanned_at
-             ) VALUES (?1, ?2, ?3, ?4, 'auto', '', ?5, ?6, ?7, 'auto', ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             ) VALUES (?1, ?2, ?3, ?4, 'auto', '', ?5, ?6, ?7, ?8, ?9, 'auto', ?10, ?11, ?12, ?13, ?14, ?15, ?16)
              ON CONFLICT(slug) DO UPDATE SET
                 kind = excluded.kind,
                 category = CASE WHEN packs.category_source = 'manual' THEN packs.category ELSE excluded.category END,
@@ -556,6 +585,8 @@ pub fn apply_scan(
                 pack.kind,
                 auto_category,
                 description,
+                initial_version,
+                initial_license,
                 encode_tag_list(&auto_agents),
                 encode_tag_list(&auto_models),
                 pack.skills.len() as i64,
@@ -1386,6 +1417,74 @@ pub fn update_skill_profile(
             dep.reason.trim().chars().take(200).collect(),
         ));
     }
+    let metadata = input.metadata.as_ref();
+    let metadata_name = match metadata.and_then(|item| item.name.as_deref()) {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(AppError::invalid("技能名称不能为空"));
+            }
+            if trimmed.chars().count() > 120 {
+                return Err(AppError::invalid("技能名称最多 120 个字符"));
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
+    let metadata_description = match metadata.and_then(|item| item.description.as_deref()) {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.chars().count() > 4000 {
+                return Err(AppError::invalid("官方描述最多 4000 个字符"));
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
+    let metadata_version = match metadata.and_then(|item| item.version.as_deref()) {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.chars().count() > 80 {
+                return Err(AppError::invalid("版本号最多 80 个字符"));
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
+    let metadata_license = match metadata.and_then(|item| item.license.as_deref()) {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.chars().count() > 120 {
+                return Err(AppError::invalid("许可协议最多 120 个字符"));
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
+    let source_fields: Option<crate::sources::SourceFields> = match metadata {
+        Some(item) => match item.source_url.as_deref() {
+            Some(raw) => Some(resolve_source_fields(
+                raw,
+                item.branch.as_deref(),
+                item.subpath.as_deref(),
+            )?),
+            None => None,
+        },
+        None => None,
+    };
+    let branch_only = match metadata {
+        Some(item) if source_fields.is_none() => {
+            let branch = item.branch.as_deref().map(str::trim).unwrap_or("");
+            let subpath = item.subpath.as_deref().map(str::trim).unwrap_or("");
+            if branch.is_empty() && subpath.is_empty() {
+                None
+            } else {
+                Some(normalize_branch_subpath(branch, subpath)?)
+            }
+        }
+        _ => None,
+    };
+
     let tx = conn.transaction()?;
     tx.execute(
         "UPDATE packs SET category = ?1, category_source = 'manual',
@@ -1398,6 +1497,51 @@ pub fn update_skill_profile(
             input.slug
         ],
     )?;
+    if let Some(name) = &metadata_name {
+        tx.execute(
+            "UPDATE packs SET name = ?1 WHERE slug = ?2",
+            params![name, input.slug],
+        )?;
+    }
+    if let Some(description) = &metadata_description {
+        tx.execute(
+            "UPDATE packs SET description = ?1 WHERE slug = ?2",
+            params![description, input.slug],
+        )?;
+    }
+    if let Some(version) = &metadata_version {
+        tx.execute(
+            "UPDATE packs SET version = ?1 WHERE slug = ?2",
+            params![version, input.slug],
+        )?;
+    }
+    if let Some(license) = &metadata_license {
+        tx.execute(
+            "UPDATE packs SET license = ?1 WHERE slug = ?2",
+            params![license, input.slug],
+        )?;
+    }
+    if let Some(fields) = &source_fields {
+        tx.execute(
+            "UPDATE packs SET repo = ?1, url = ?2, owner = ?3, repo_slug = ?4,
+                branch = ?5, subpath = ?6
+             WHERE slug = ?7",
+            params![
+                fields.repo,
+                fields.url,
+                fields.owner,
+                fields.repo_slug,
+                fields.branch,
+                fields.subpath,
+                input.slug
+            ],
+        )?;
+    } else if let Some((branch, subpath)) = &branch_only {
+        tx.execute(
+            "UPDATE packs SET branch = ?1, subpath = ?2 WHERE slug = ?3",
+            params![branch, subpath, input.slug],
+        )?;
+    }
     tx.execute(
         "DELETE FROM pack_deps WHERE pack_slug = ?1",
         params![input.slug],
@@ -1436,6 +1580,288 @@ pub fn update_skill_profile(
         suitable_models,
         dependencies,
     })
+}
+
+fn optional_import_text(value: &Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+fn apply_metadata_import_entry(
+    conn: &mut Connection,
+    entry: &SkillMetadataImportEntry,
+) -> AppResult<()> {
+    let slug = entry.slug.trim();
+    if slug.is_empty() {
+        return Err(AppError::invalid("缺少 slug（技能目录名）"));
+    }
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT slug FROM packs WHERE slug = ?1",
+            params![slug],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(AppError::not_found(format!("未找到技能：{slug}")));
+    }
+    let name = optional_import_text(&entry.name);
+    if let Some(name) = &name {
+        if name.chars().count() > 120 {
+            return Err(AppError::invalid("技能名称最多 120 个字符"));
+        }
+    }
+    let summary = optional_import_text(&entry.summary);
+    if let Some(summary) = &summary {
+        if summary.chars().count() > 2000 {
+            return Err(AppError::invalid("中文概述最多 2000 个字符"));
+        }
+    }
+    let description = optional_import_text(&entry.description);
+    if let Some(description) = &description {
+        if description.chars().count() > 4000 {
+            return Err(AppError::invalid("官方描述最多 4000 个字符"));
+        }
+    }
+    let version = optional_import_text(&entry.version);
+    if let Some(version) = &version {
+        if version.chars().count() > 80 {
+            return Err(AppError::invalid("版本号最多 80 个字符"));
+        }
+    }
+    let license = optional_import_text(&entry.license);
+    if let Some(license) = &license {
+        if license.chars().count() > 120 {
+            return Err(AppError::invalid("许可协议最多 120 个字符"));
+        }
+    }
+    let category = optional_import_text(&entry.category);
+    if let Some(category) = &category {
+        if category.chars().count() > 40 {
+            return Err(AppError::invalid("分类名称需为 1–40 个字符"));
+        }
+    }
+    let suitable_agents = entry
+        .suitable_agents
+        .as_ref()
+        .map(|tags| sanitize_tags(tags));
+    let suitable_models = entry
+        .suitable_models
+        .as_ref()
+        .map(|tags| sanitize_tags(tags));
+    let dependencies = match &entry.dependencies {
+        Some(list) => {
+            let mut out: Vec<(String, String, String)> = Vec::new();
+            for dep in list {
+                let dep_slug = dep.slug.trim();
+                if dep_slug.is_empty() || dep_slug == slug {
+                    return Err(AppError::invalid("依赖目标不能为空或指向自身"));
+                }
+                if !matches!(dep.kind.as_str(), "hard" | "soft") {
+                    return Err(AppError::invalid("依赖类型只能是 hard 或 soft"));
+                }
+                let target_exists: Option<String> = conn
+                    .query_row(
+                        "SELECT slug FROM packs WHERE slug = ?1",
+                        params![dep_slug],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if target_exists.is_none() {
+                    return Err(AppError::invalid(format!("依赖目标技能不存在：{dep_slug}")));
+                }
+                if out
+                    .iter()
+                    .any(|(existing, kind, _)| existing == dep_slug && kind == &dep.kind)
+                {
+                    continue;
+                }
+                out.push((
+                    dep_slug.to_string(),
+                    dep.kind.clone(),
+                    dep.reason.trim().chars().take(200).collect(),
+                ));
+            }
+            Some(out)
+        }
+        None => None,
+    };
+    let source_url = entry.source_url.as_deref().map(str::trim).unwrap_or("");
+    let source_fields = if source_url.is_empty() {
+        None
+    } else {
+        Some(resolve_source_fields(
+            source_url,
+            entry.branch.as_deref(),
+            entry.subpath.as_deref(),
+        )?)
+    };
+    let branch_only = if source_fields.is_none() {
+        let branch = entry.branch.as_deref().map(str::trim).unwrap_or("");
+        let subpath = entry.subpath.as_deref().map(str::trim).unwrap_or("");
+        if branch.is_empty() && subpath.is_empty() {
+            None
+        } else {
+            Some(normalize_branch_subpath(branch, subpath)?)
+        }
+    } else {
+        None
+    };
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let tx = conn.transaction()?;
+    if let Some(name) = &name {
+        tx.execute(
+            "UPDATE packs SET name = ?1 WHERE slug = ?2",
+            params![name, slug],
+        )?;
+    }
+    if let Some(description) = &description {
+        tx.execute(
+            "UPDATE packs SET description = ?1 WHERE slug = ?2",
+            params![description, slug],
+        )?;
+    }
+    if let Some(version) = &version {
+        tx.execute(
+            "UPDATE packs SET version = ?1 WHERE slug = ?2",
+            params![version, slug],
+        )?;
+    }
+    if let Some(license) = &license {
+        tx.execute(
+            "UPDATE packs SET license = ?1 WHERE slug = ?2",
+            params![license, slug],
+        )?;
+    }
+    if let Some(summary) = &summary {
+        tx.execute(
+            "UPDATE packs SET summary = ?1, summary_source = 'manual', summary_updated_at = ?2
+             WHERE slug = ?3",
+            params![summary, now, slug],
+        )?;
+    }
+    if let Some(category) = &category {
+        tx.execute(
+            "UPDATE packs SET category = ?1, category_source = 'manual' WHERE slug = ?2",
+            params![category, slug],
+        )?;
+    }
+    if let Some(agents) = &suitable_agents {
+        tx.execute(
+            "UPDATE packs SET suitable_agents = ?1 WHERE slug = ?2",
+            params![encode_tag_list(agents), slug],
+        )?;
+    }
+    if let Some(models) = &suitable_models {
+        tx.execute(
+            "UPDATE packs SET suitable_models = ?1 WHERE slug = ?2",
+            params![encode_tag_list(models), slug],
+        )?;
+    }
+    if let Some((branch, subpath)) = &branch_only {
+        tx.execute(
+            "UPDATE packs SET branch = ?1, subpath = ?2 WHERE slug = ?3",
+            params![branch, subpath, slug],
+        )?;
+    }
+    if let Some(fields) = &source_fields {
+        tx.execute(
+            "UPDATE packs SET repo = ?1, url = ?2, owner = ?3, repo_slug = ?4,
+                branch = ?5, subpath = ?6
+             WHERE slug = ?7",
+            params![
+                fields.repo,
+                fields.url,
+                fields.owner,
+                fields.repo_slug,
+                fields.branch,
+                fields.subpath,
+                slug
+            ],
+        )?;
+    }
+    if let Some(deps) = &dependencies {
+        tx.execute("DELETE FROM pack_deps WHERE pack_slug = ?1", params![slug])?;
+        for (dep_slug, kind, reason) in deps {
+            tx.execute(
+                "INSERT OR IGNORE INTO pack_deps(pack_slug, requires_slug, kind, reason, source)
+                 VALUES (?1, ?2, ?3, ?4, 'manual')",
+                params![slug, dep_slug, kind, reason],
+            )?;
+        }
+    }
+    tx.execute(
+        "UPDATE packs SET profile_source = 'manual' WHERE slug = ?1",
+        params![slug],
+    )?;
+    tx.commit()?;
+    rebuild_fts_pack(conn, slug)?;
+    Ok(())
+}
+
+pub fn import_skill_metadata_json(
+    conn: &mut Connection,
+    raw_json: &str,
+) -> AppResult<MetadataImportResult> {
+    let trimmed = raw_json.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::invalid("请粘贴 AI 生成的 JSON 元数据"));
+    }
+    if trimmed.len() > 2 * 1024 * 1024 {
+        return Err(AppError::invalid("元数据 JSON 过大（最多 2MB）"));
+    }
+    let value: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|err| AppError::invalid(format!("JSON 解析失败：{err}")))?;
+    let entries: Vec<serde_json::Value> = match value {
+        serde_json::Value::Array(items) => items,
+        serde_json::Value::Object(map) => {
+            if let Some(list) = ["skills", "items", "metadata"]
+                .iter()
+                .find_map(|key| map.get(*key).and_then(|value| value.as_array()))
+            {
+                list.clone()
+            } else {
+                vec![serde_json::Value::Object(map)]
+            }
+        }
+        _ => {
+            return Err(AppError::invalid(
+                "元数据 JSON 应为对象、对象数组或 {\"skills\":[...]}",
+            ))
+        }
+    };
+    if entries.is_empty() {
+        return Err(AppError::invalid("没有可导入的技能元数据条目"));
+    }
+    let mut succeeded: Vec<String> = Vec::new();
+    let mut failed: Vec<MetadataImportFailure> = Vec::new();
+    for item in entries {
+        let raw_slug = item
+            .get("slug")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let label = if raw_slug.is_empty() {
+            "(缺少 slug)".to_string()
+        } else {
+            raw_slug
+        };
+        match serde_json::from_value::<SkillMetadataImportEntry>(item) {
+            Ok(entry) => match apply_metadata_import_entry(conn, &entry) {
+                Ok(()) => succeeded.push(entry.slug.trim().to_string()),
+                Err(error) => failed.push(MetadataImportFailure { slug: label, error }),
+            },
+            Err(err) => failed.push(MetadataImportFailure {
+                slug: label,
+                error: AppError::invalid(format!("条目格式无效：{err}")),
+            }),
+        }
+    }
+    Ok(MetadataImportResult { succeeded, failed })
 }
 
 pub fn reclassify_all(conn: &mut Connection) -> AppResult<usize> {
@@ -1941,6 +2367,7 @@ mod tests {
                 kind: "hard".into(),
                 reason: "依赖 PDF 工具".into(),
             }],
+            metadata: None,
         };
         let result = update_skill_profile(&mut conn, &input).unwrap();
         assert_eq!(result.suitable_agents, vec!["Codex", "claude-code"]);
@@ -1981,6 +2408,161 @@ mod tests {
             })
             .unwrap();
         assert_eq!(cat, "文档办公");
+    }
+
+    #[test]
+    fn profile_update_persists_editable_metadata_and_source_link() {
+        let (_tmp, mut conn, agents) = fixture();
+        let mut input = SkillProfileInput {
+            slug: "docx".into(),
+            category: "文档办公".into(),
+            suitable_agents: vec![],
+            suitable_models: vec![],
+            dependencies: vec![],
+            metadata: Some(crate::models::SkillMetadataInput {
+                name: Some("文档工具箱".into()),
+                description: Some("Official toolkit description".into()),
+                version: Some("3.0.0".into()),
+                license: Some("Apache-2.0".into()),
+                source_url: Some("https://github.com/acme/skills/tree/dev/packs/docx".into()),
+                branch: None,
+                subpath: None,
+            }),
+        };
+        update_skill_profile(&mut conn, &input).unwrap();
+        let detail =
+            get_pack_detail(&conn, "docx", &["claude".to_string()], &agents, None).unwrap();
+        assert_eq!(detail.pack.name, "文档工具箱");
+        assert_eq!(detail.pack.description, "Official toolkit description");
+        assert_eq!(detail.pack.version, "3.0.0");
+        assert_eq!(detail.pack.license, "Apache-2.0");
+        assert_eq!(detail.pack.repo, "acme/skills");
+        assert_eq!(detail.pack.url, "https://github.com/acme/skills");
+        assert_eq!(detail.pack.owner, "acme");
+        assert_eq!(detail.pack.repo_slug, "skills");
+        assert_eq!(detail.pack.branch, "dev");
+        assert_eq!(detail.pack.subpath, "packs/docx");
+
+        // Plain official website link is stored for display but clears GitHub update fields.
+        input.metadata.as_mut().unwrap().source_url =
+            Some("https://example.com/skills/docx".into());
+        update_skill_profile(&mut conn, &input).unwrap();
+        let detail =
+            get_pack_detail(&conn, "docx", &["claude".to_string()], &agents, None).unwrap();
+        assert_eq!(detail.pack.url, "https://example.com/skills/docx");
+        assert_eq!(detail.pack.repo, "https://example.com/skills/docx");
+        assert!(detail.pack.owner.is_empty());
+        assert!(detail.pack.repo_slug.is_empty());
+        assert!(detail.pack.branch.is_empty());
+
+        // Explicit empty link clears all source fields.
+        input.metadata.as_mut().unwrap().source_url = Some(String::new());
+        update_skill_profile(&mut conn, &input).unwrap();
+        let detail =
+            get_pack_detail(&conn, "docx", &["claude".to_string()], &agents, None).unwrap();
+        assert!(detail.pack.url.is_empty());
+        assert!(detail.pack.repo.is_empty());
+
+        // Invalid links and empty names are rejected without mutating.
+        input.metadata.as_mut().unwrap().source_url = Some("ftp://example.com/skill".into());
+        assert_eq!(
+            update_skill_profile(&mut conn, &input).unwrap_err().code,
+            crate::error::codes::INVALID_ARGUMENT
+        );
+        input.metadata.as_mut().unwrap().source_url = Some(String::new());
+        input.metadata.as_mut().unwrap().name = Some("  ".into());
+        assert_eq!(
+            update_skill_profile(&mut conn, &input).unwrap_err().code,
+            crate::error::codes::INVALID_ARGUMENT
+        );
+    }
+
+    #[test]
+    fn metadata_import_updates_valid_entries_and_isolates_failures() {
+        let (_tmp, mut conn, agents) = fixture();
+        let payload = r#"{
+            "skills": [
+                {
+                    "slug": "docx",
+                    "name": "DOCX 工具",
+                    "summary": "处理 Word 文档。",
+                    "description": "Word toolkit",
+                    "version": "1.2.0",
+                    "license": "MIT",
+                    "category": "文档办公",
+                    "suitableAgents": ["claude-code", "codex"],
+                    "suitableModels": ["claude"],
+                    "dependencies": [{"slug": "pdf", "kind": "soft", "reason": "导出 PDF"}],
+                    "sourceUrl": "https://github.com/acme/docx",
+                    "branch": "main",
+                    "subpath": "skills/docx"
+                },
+                {"slug": "missing-skill", "summary": "不会成功"},
+                {"slug": "pdf", "dependencies": [{"slug": "nope", "kind": "hard", "reason": "bad"}]}
+            ]
+        }"#;
+        let result = import_skill_metadata_json(&mut conn, payload).unwrap();
+        assert_eq!(result.succeeded, vec!["docx"]);
+        assert_eq!(result.failed.len(), 2);
+        assert_eq!(result.failed[0].slug, "missing-skill");
+        assert_eq!(result.failed[0].error.code, crate::error::codes::NOT_FOUND);
+        assert_eq!(result.failed[1].slug, "pdf");
+        assert_eq!(
+            result.failed[1].error.code,
+            crate::error::codes::INVALID_ARGUMENT
+        );
+        let detail =
+            get_pack_detail(&conn, "docx", &["claude".to_string()], &agents, None).unwrap();
+        assert_eq!(detail.pack.name, "DOCX 工具");
+        assert_eq!(detail.pack.summary, "处理 Word 文档。");
+        assert_eq!(detail.pack.summary_source, "manual");
+        assert_eq!(detail.pack.description, "Word toolkit");
+        assert_eq!(detail.pack.version, "1.2.0");
+        assert_eq!(detail.pack.license, "MIT");
+        assert_eq!(detail.pack.category, "文档办公");
+        assert_eq!(detail.pack.suitable_agents, vec!["claude-code", "codex"]);
+        assert_eq!(detail.pack.suitable_models, vec!["claude"]);
+        assert_eq!(detail.pack.owner, "acme");
+        assert_eq!(detail.pack.repo_slug, "docx");
+        assert_eq!(detail.pack.branch, "main");
+        assert_eq!(detail.pack.subpath, "skills/docx");
+        assert_eq!(detail.dependencies.len(), 1);
+        assert_eq!(detail.dependencies[0].slug, "pdf");
+        assert_eq!(detail.dependencies[0].source, "manual");
+        // The failed pdf entry must not have had its dependencies mutated.
+        let pdf = get_pack_detail(&conn, "pdf", &["claude".to_string()], &agents, None).unwrap();
+        assert!(pdf.dependencies.is_empty());
+        assert!(import_skill_metadata_json(&mut conn, "not json").is_err());
+        assert!(import_skill_metadata_json(&mut conn, "[]").is_err());
+    }
+
+    #[test]
+    fn v2_migration_backfills_empty_pack_metadata_from_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("skillmanager.db");
+        {
+            let conn = open_database(&path).unwrap();
+            conn.execute_batch(
+                "INSERT INTO packs(slug, name, kind, category, description, version, license)
+                 VALUES ('legacy-skill', 'legacy-skill', 'skill', '软件开发', '', '', '');
+                 INSERT INTO skills(id, pack_slug, name, mount, rel_dir, dir_path, description, version, license)
+                 VALUES ('legacy-skill/.', 'legacy-skill', 'legacy-skill', 'legacy-skill', '.', 'legacy-skill', '旧库描述', '1.0.0', 'MIT');
+                 UPDATE packs SET description = '', version = '', license = '';
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+        let conn = open_database(&path).unwrap();
+        let (description, version, license): (String, String, String) = conn
+            .query_row(
+                "SELECT description, version, license FROM packs WHERE slug = 'legacy-skill'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(description, "旧库描述");
+        assert_eq!(version, "1.0.0");
+        assert_eq!(license, "MIT");
     }
 
     #[test]

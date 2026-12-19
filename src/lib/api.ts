@@ -10,9 +10,13 @@ import type {
   BatchResult,
   Bootstrap,
   ClearResult,
+  InstallBatchInput,
+  InstallBatchResult,
   InstallInput,
   InstallResult,
   ListQuery,
+  MetadataImportInput,
+  MetadataImportResult,
   PackDetail,
   PackDetailInput,
   PackListResponse,
@@ -33,6 +37,8 @@ import type {
   SkillUpdateInfo,
   SkillUpdateProgressEvent,
   SkillUpdateResult,
+  SourceProbeInput,
+  SourceProbeResult,
   StartupMetrics,
   StartupReport,
   SummaryInput,
@@ -137,6 +143,26 @@ export const api = {
 
   installSkill: (input: InstallInput) =>
     call<InstallResult>("install_skill", { input } satisfies { input: InstallInput }),
+
+  installSkills: (inputs: InstallInput[]) =>
+    call<InstallBatchResult>("install_skills_batch", {
+      input: { inputs } satisfies InstallBatchInput,
+    }),
+
+  probeSourceMetadata: (input: SourceProbeInput) =>
+    call<SourceProbeResult>("probe_source_metadata", {
+      input,
+    } satisfies { input: SourceProbeInput }),
+
+  importSkillMetadata: (json: string) =>
+    call<MetadataImportResult>("import_skill_metadata", {
+      input: { json } satisfies MetadataImportInput,
+    }),
+
+  readMetadataFile: (path: string) =>
+    call<string>("read_metadata_file", {
+      input: { path } satisfies { path: string },
+    }),
 
   probeAgents: () => call<AgentProbe[]>("probe_agents"),
 

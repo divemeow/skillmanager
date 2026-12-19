@@ -19,6 +19,7 @@ import { Button, Skeleton } from "./components/ui/primitives";
 const SettingsDialog = lazy(() => import("./components/SettingsDialog"));
 const ProbePanel = lazy(() => import("./components/ProbePanel"));
 const ImportSkillDialog = lazy(() => import("./components/ImportSkillDialog"));
+const MetadataImportDialog = lazy(() => import("./components/MetadataImportDialog"));
 
 function BootSplash() {
   return (
@@ -79,6 +80,7 @@ export default function App() {
   const detailLoading = useAppStore((s) => s.detailLoading);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const importOpen = useAppStore((s) => s.importOpen);
+  const metadataOpen = useAppStore((s) => s.metadataOpen);
   const probeOpen = useAppStore((s) => s.probeOpen);
 
   useEffect(() => {
@@ -205,6 +207,11 @@ export default function App() {
       {importOpen && (
         <Suspense fallback={null}>
           <ImportSkillDialog />
+        </Suspense>
+      )}
+      {metadataOpen && (
+        <Suspense fallback={null}>
+          <MetadataImportDialog />
         </Suspense>
       )}
       {probeOpen && (

@@ -12,9 +12,13 @@ import type {
   ExternalDependency,
   Finding,
   FindingCounts,
+  InstallBatchResult,
+  InstallFailure,
   InstallInput,
   InstallResult,
   ListQuery,
+  MetadataImportFailure,
+  MetadataImportResult,
   PackAgentState,
   PackDetail,
   PackDetailInput,
@@ -703,6 +707,118 @@ export function normalizeMockName(value: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+interface MockGithubRef {
+  owner: string;
+  repo: string;
+  branch: string;
+  subpath: string;
+}
+
+function parseGithubMock(raw: string): MockGithubRef | null {
+  let trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  if (!trimmed.includes("://") && /^(www\.)?github\.com\//i.test(trimmed)) {
+    trimmed = `https://${trimmed}`;
+  }
+  const match = trimmed.match(
+    /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?:\/tree\/([^/?#]+)(?:\/([^?#]*))?)?\/?(?:[?#].*)?$/i,
+  );
+  if (!match) return null;
+  const subpath = (match[4] ?? "").replace(/^\/+|\/+$/g, "");
+  if (subpath.split("/").some((part) => part === ".." || part === ".")) return null;
+  return {
+    owner: match[1],
+    repo: match[2],
+    branch: match[3] ?? "",
+    subpath,
+  };
+}
+
+function applyMockMetadataEntry(entry: Record<string, unknown>) {
+  const s = getState();
+  const slug = String(entry.slug ?? "").trim();
+  if (!slug) throw makeError("INVALID_ARGUMENT", "缺少 slug（技能目录名）");
+  const p = s.packs.find((x) => x.slug === slug);
+  if (!p) throw makeError("NOT_FOUND", `未找到技能：${slug}`);
+  const text = (value: unknown) =>
+    typeof value === "string" && value.trim() ? value.trim() : undefined;
+  const name = text(entry.name);
+  if (name) p.name = name;
+  const description = text(entry.description);
+  if (description) p.description = description;
+  const version = text(entry.version);
+  if (version) p.version = version;
+  const license = text(entry.license);
+  if (license) p.license = license;
+  const summary = text(entry.summary);
+  if (summary) {
+    p.summary = summary;
+    p.summarySource = "manual";
+    p.summaryUpdatedAt = nowString();
+  }
+  const category = text(entry.category);
+  if (category) {
+    if (category.length > 40) throw makeError("INVALID_ARGUMENT", "分类名称需为 1–40 个字符");
+    p.category = category;
+    p.categorySource = "manual";
+  }
+  const cleanTags = (value: unknown) =>
+    Array.isArray(value)
+      ? Array.from(
+          new Set(
+            value
+              .map((tag) => String(tag).trim())
+              .filter((tag) => tag && tag.length <= 40),
+          ),
+        ).slice(0, 12)
+      : undefined;
+  const agents = cleanTags(entry.suitableAgents);
+  if (agents) p.suitableAgents = agents;
+  const models = cleanTags(entry.suitableModels);
+  if (models) p.suitableModels = models;
+  if (Array.isArray(entry.dependencies)) {
+    const deps: Array<DependencyInput & { source?: string }> = [];
+    for (const rawDep of entry.dependencies) {
+      const dep = rawDep as DependencyInput;
+      const targetSlug = String(dep?.slug ?? "").trim();
+      if (!targetSlug || targetSlug === slug) {
+        throw makeError("INVALID_ARGUMENT", "依赖目标不能为空或指向自身");
+      }
+      if (dep.kind !== "hard" && dep.kind !== "soft") {
+        throw makeError("INVALID_ARGUMENT", "依赖类型只能是 hard 或 soft");
+      }
+      if (!s.packs.some((x) => x.slug === targetSlug)) {
+        throw makeError("INVALID_ARGUMENT", `依赖目标技能不存在：${targetSlug}`);
+      }
+      if (deps.some((d) => d.slug === targetSlug && d.kind === dep.kind)) continue;
+      deps.push({
+        slug: targetSlug,
+        kind: dep.kind,
+        reason: String(dep.reason ?? "").trim().slice(0, 200),
+        source: "manual",
+      });
+    }
+    p.deps = deps;
+  }
+  const sourceUrl = text(entry.sourceUrl);
+  if (sourceUrl) {
+    const gh = parseGithubMock(sourceUrl);
+    if (!gh) throw makeError("INVALID_ARGUMENT", "仅支持 GitHub 仓库链接（https://github.com/owner/repo）");
+    p.owner = gh.owner;
+    p.repoSlug = gh.repo;
+    p.repo = `${gh.owner}/${gh.repo}`;
+    p.url = `https://github.com/${gh.owner}/${gh.repo}`;
+    p.branch = gh.branch || String(entry.branch ?? "").trim();
+    p.subpath = gh.subpath || String(entry.subpath ?? "").replace(/^\/+|\/+$/g, "");
+  } else if (text(entry.branch) || text(entry.subpath)) {
+    if (text(entry.branch)) p.branch = text(entry.branch)!;
+    if (entry.subpath !== undefined) {
+      p.subpath = String(entry.subpath ?? "").trim().replace(/^\/+|\/+$/g, "");
+    }
+  }
+  p.profileSource = "manual";
+}
+
 function buildProbes(): AgentProbe[] {
   const s = getState();
   return AGENTS.map((agent) => {
@@ -901,7 +1017,7 @@ function checkAppUpdateMock(): AppUpdateInfo {
   if (!repo) {
     info = {
       status: "not_configured",
-      currentVersion: "1.1.0",
+      currentVersion: "1.2.0",
       latestVersion: "",
       releaseUrl: "",
       notes: "",
@@ -914,7 +1030,7 @@ function checkAppUpdateMock(): AppUpdateInfo {
   } else if (repo === "error/network") {
     info = {
       status: "error",
-      currentVersion: "1.1.0",
+      currentVersion: "1.2.0",
       latestVersion: "",
       releaseUrl: "",
       notes: "",
@@ -925,42 +1041,42 @@ function checkAppUpdateMock(): AppUpdateInfo {
       downloadedPath: null,
     };
   } else if (repo === "demo/update" || repo === "demo/updates") {
-    const tag = "v1.2.0";
+    const tag = "v1.3.0";
     const notes = "## 更新内容\n- 示例：改进挂载与更新体验\n- 示例：修复若干问题";
     info = {
       status: "update_available",
-      currentVersion: "1.1.0",
-      latestVersion: "1.2.0",
+      currentVersion: "1.2.0",
+      latestVersion: "1.3.0",
       releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
       notes,
       publishedAt: "2026-12-20T08:00:00Z",
       assets: [
         {
-          name: "SkillManager_1.2.0_x64-setup.exe",
-          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.2.0_x64-setup.exe`,
+          name: "SkillManager_1.3.0_x64-setup.exe",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.0_x64-setup.exe`,
           size: 5242880,
         },
         {
-          name: "SkillManager_1.2.0_x64-portable.zip",
-          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.2.0_x64-portable.zip`,
+          name: "SkillManager_1.3.0_x64-portable.zip",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.0_x64-portable.zip`,
           size: 4194304,
         },
       ],
       checkedAt,
-      message: "发现新版本 v1.2.0（当前 v1.1.0）",
+      message: "发现新版本 v1.3.0（当前 v1.2.0）",
       downloadedPath: null,
     };
   } else {
     info = {
       status: "up_to_date",
-      currentVersion: "1.1.0",
-      latestVersion: "1.1.0",
+      currentVersion: "1.2.0",
+      latestVersion: "1.2.0",
       releaseUrl: `https://github.com/${repo}/releases/latest`,
       notes: "",
       publishedAt: "",
       assets: [],
       checkedAt,
-      message: "已是最新版本 v1.1.0",
+      message: "已是最新版本 v1.2.0",
       downloadedPath: null,
     };
   }
@@ -975,7 +1091,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
     case "bootstrap": {
       const selected = s.prefs.selectedAgents;
       const boot: Bootstrap = {
-        version: "1.1.0",
+        version: "1.2.0",
         workspace: {
           configured: true,
           root: s.workspace,
@@ -1296,6 +1412,60 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
       p.suitableModels = models;
       p.profileSource = "manual";
       p.deps = deps;
+      const metadata = input.metadata;
+      if (metadata) {
+        if (metadata.name !== undefined && metadata.name !== null) {
+          const name = metadata.name.trim();
+          if (!name) throw makeError("INVALID_ARGUMENT", "技能名称不能为空");
+          p.name = name.slice(0, 120);
+        }
+        if (metadata.description !== undefined && metadata.description !== null) {
+          p.description = metadata.description.trim().slice(0, 4000);
+        }
+        if (metadata.version !== undefined && metadata.version !== null) {
+          p.version = metadata.version.trim().slice(0, 80);
+        }
+        if (metadata.license !== undefined && metadata.license !== null) {
+          p.license = metadata.license.trim().slice(0, 120);
+        }
+        if (metadata.sourceUrl !== undefined && metadata.sourceUrl !== null) {
+          const sourceUrl = metadata.sourceUrl.trim();
+          if (!sourceUrl) {
+            p.repo = "";
+            p.url = "";
+            p.owner = "";
+            p.repoSlug = "";
+            p.branch = "";
+            p.subpath = "";
+          } else {
+            const gh = parseGithubMock(sourceUrl);
+            if (gh) {
+              p.owner = gh.owner;
+              p.repoSlug = gh.repo;
+              p.repo = `${gh.owner}/${gh.repo}`;
+              p.url = `https://github.com/${gh.owner}/${gh.repo}`;
+              p.branch = gh.branch || (metadata.branch ?? "").trim();
+              p.subpath = gh.subpath || (metadata.subpath ?? "").trim().replace(/^\/+|\/+$/g, "");
+            } else if (/^https?:\/\//i.test(sourceUrl)) {
+              p.repo = sourceUrl;
+              p.url = sourceUrl;
+              p.owner = "";
+              p.repoSlug = "";
+              p.branch = "";
+              p.subpath = "";
+            } else {
+              throw makeError("INVALID_ARGUMENT", "官方链接需要以 http:// 或 https:// 开头");
+            }
+          }
+        } else if (metadata.branch !== undefined || metadata.subpath !== undefined) {
+          if (metadata.branch !== undefined && metadata.branch !== null) {
+            p.branch = metadata.branch.trim();
+          }
+          if (metadata.subpath !== undefined && metadata.subpath !== null) {
+            p.subpath = metadata.subpath.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+          }
+        }
+      }
       const result: SkillProfileResult = {
         slug: p.slug,
         category,
@@ -1336,10 +1506,20 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
     }
     case "install_skill": {
       const input = (args?.input ?? {}) as InstallInput;
-      if (!input.path?.trim()) throw makeError("INVALID_ARGUMENT", "请选择要安装的文件夹或 ZIP 文件");
-      if (input.kind !== "folder" && input.kind !== "zip") throw makeError("INVALID_ARGUMENT", "来源类型只能是 folder 或 zip");
-      const base = input.path.trim().split(/[\\/]/).filter(Boolean).pop() ?? "skill";
-      const fromPath = base.replace(/\.zip$/i, "");
+      if (!input.path?.trim()) throw makeError("INVALID_ARGUMENT", "请选择要安装的文件夹、ZIP 文件或输入 GitHub 链接");
+      if (input.kind !== "folder" && input.kind !== "zip" && input.kind !== "github") {
+        throw makeError("INVALID_ARGUMENT", "来源类型只能是 folder、zip 或 github");
+      }
+      let fromPath = "";
+      let gh: MockGithubRef | null = null;
+      if (input.kind === "github") {
+        gh = parseGithubMock(input.path);
+        if (!gh) throw makeError("INVALID_ARGUMENT", "仅支持 GitHub 仓库链接（https://github.com/owner/repo）");
+        fromPath = gh.subpath.split("/").filter(Boolean).pop() || gh.repo;
+      } else {
+        const base = input.path.trim().split(/[\\/]/).filter(Boolean).pop() ?? "skill";
+        fromPath = base.replace(/\.zip$/i, "");
+      }
       const rawSlug = (input.slug?.trim() || fromPath).toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff._-]+/g, "-").replace(/^-+|-+$/g, "") || "skill";
       if (s.packs.some((x) => x.slug === rawSlug)) {
         throw makeError("CONFLICT", `技能目录已存在：${rawSlug}（不会覆盖已有技能）`);
@@ -1372,14 +1552,14 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
         description: "",
         version: "",
         license: "",
-        repo: "",
-        url: "",
-        owner: "",
-        repoSlug: "",
-        branch: "",
-        subpath: "",
+        repo: gh ? `${gh.owner}/${gh.repo}` : "",
+        url: gh ? `https://github.com/${gh.owner}/${gh.repo}` : "",
+        owner: gh?.owner ?? "",
+        repoSlug: gh?.repo ?? "",
+        branch: gh ? (gh.branch || "main") : "",
+        subpath: gh?.subpath ?? "",
         ready: "是",
-        avail: "本地导入",
+        avail: gh ? "GitHub 导入" : "本地导入",
         riskLevel: "none",
         riskScore: 0,
         skillCount: 1,
@@ -1404,6 +1584,80 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
       };
       return result as T;
     }
+    case "install_skills_batch": {
+      const input = (args?.input ?? {}) as { inputs: InstallInput[] };
+      const succeeded: InstallResult[] = [];
+      const failed: InstallFailure[] = [];
+      for (const item of input.inputs ?? []) {
+        try {
+          const result = await mockInvoke<InstallResult>("install_skill", { input: item });
+          succeeded.push(result);
+        } catch (error) {
+          const appError =
+            error && typeof error === "object" && "message" in error
+              ? (error as AppError)
+              : makeError("INTERNAL", String(error));
+          failed.push({ source: item.path, error: appError });
+        }
+      }
+      const result: InstallBatchResult = { succeeded, failed };
+      return result as T;
+    }
+    case "probe_source_metadata": {
+      const input = (args?.input ?? {}) as { url: string; branch?: string | null; subpath?: string | null };
+      const gh = parseGithubMock(input.url);
+      if (!gh) throw makeError("INVALID_ARGUMENT", "仅支持 GitHub 仓库链接（https://github.com/owner/repo）");
+      return {
+        repo: `${gh.owner}/${gh.repo}`,
+        url: `https://github.com/${gh.owner}/${gh.repo}`,
+        owner: gh.owner,
+        repoSlug: gh.repo,
+        branch: gh.branch || (input.branch ?? "").trim() || "main",
+        subpath: gh.subpath || (input.subpath ?? "").trim(),
+        description: `演示仓库 ${gh.owner}/${gh.repo} 的官方描述（Mock）`,
+        license: "MIT",
+        message: "已从 GitHub 获取仓库元数据（默认分支 main）",
+      } as T;
+    }
+    case "import_skill_metadata": {
+      const input = (args?.input ?? {}) as { json: string };
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(input.json ?? "");
+      } catch (error) {
+        throw makeError("INVALID_ARGUMENT", `JSON 解析失败：${String(error)}`);
+      }
+      const entries: unknown[] = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === "object"
+          ? Array.isArray((parsed as { skills?: unknown[] }).skills)
+            ? (parsed as { skills: unknown[] }).skills
+            : Array.isArray((parsed as { items?: unknown[] }).items)
+              ? (parsed as { items: unknown[] }).items
+              : [parsed]
+          : [];
+      if (entries.length === 0) throw makeError("INVALID_ARGUMENT", "没有可导入的技能元数据条目");
+      const succeeded: string[] = [];
+      const failed: MetadataImportFailure[] = [];
+      for (const rawEntry of entries) {
+        const entry = rawEntry && typeof rawEntry === "object" ? (rawEntry as Record<string, unknown>) : {};
+        const slug = String(entry.slug ?? "").trim() || "(缺少 slug)";
+        try {
+          applyMockMetadataEntry(entry);
+          succeeded.push(slug);
+        } catch (error) {
+          const appError =
+            error && typeof error === "object" && "message" in error
+              ? (error as AppError)
+              : makeError("INTERNAL", String(error));
+          failed.push({ slug, error: appError });
+        }
+      }
+      const result: MetadataImportResult = { succeeded, failed };
+      return result as T;
+    }
+    case "read_metadata_file":
+      return "[]" as T;
     case "probe_agents":
       return buildProbes() as T;
     case "get_probed_skill_document": {
