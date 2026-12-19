@@ -14,6 +14,7 @@ export default tseslint.config(
       "coverage/**",
       "vault/**",
       "_deps/**",
+      "_archive/**",
       "SkillManager_V*/**",
       "历史版本/**",
       ".skilltools/**",

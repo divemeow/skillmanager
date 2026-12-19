@@ -5,10 +5,10 @@ import path from "node:path";
 
 import { chromium } from "playwright-core";
 
-// Real-app E2E: launches the built .exe with an isolated data dir + isolated agent
-// target dirs (so the developer's real agent directories are never touched), attaches
-// to WebView2 through its CDP endpoint, verifies the golden path, a mount/unmount
-// round-trip, and captures the README screenshot.
+// Real-app E2E (V1.1): copies the built .exe into an isolated install directory,
+// launches it with NO data-dir override so the default `<exe_dir>/data` layout is
+// verified, points the 8 agent targets at isolated directories (never the developer's
+// real agent dirs), and drives the WebView2 UI through CDP.
 
 const args = process.argv.slice(2);
 const getArg = (name, fallback) => {
@@ -26,15 +26,16 @@ const waitUntil = async (predicate, timeoutMs, label) => {
   throw new Error(`等待条件超时：${label}`);
 };
 
-const exe = path.resolve(process.cwd(), getArg("exe", "src-tauri/target/release/skillmanager.exe"));
+const sourceExe = path.resolve(process.cwd(), getArg("exe", "src-tauri/target/release/skillmanager.exe"));
+const sourceDll = path.join(path.dirname(sourceExe), "WebView2Loader.dll");
 const cdpPort = Number.parseInt(getArg("cdp-port", "9333"), 10);
 const workspace = path.resolve(process.cwd(), getArg("workspace", process.env.SKILLMANAGER_HOME || process.cwd()));
 const screenshot = path.resolve(process.cwd(), getArg("screenshot", "docs/screenshots/app.png"));
 const keepData = hasFlag("keep-data");
-const timeoutMs = Number.parseInt(getArg("timeout", "120000"), 10);
+const timeoutMs = Number.parseInt(getArg("timeout", "150000"), 10);
 
-if (!fs.existsSync(exe)) {
-  console.error(`找不到可执行文件：${exe}（先运行 npm run tauri build）`);
+if (!fs.existsSync(sourceExe)) {
+  console.error(`找不到可执行文件：${sourceExe}（先运行 npm run tauri build）`);
   process.exit(1);
 }
 if (!fs.existsSync(path.join(workspace, "vault", "_packs"))) {
@@ -43,29 +44,62 @@ if (!fs.existsSync(path.join(workspace, "vault", "_packs"))) {
 }
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "sm-e2e-"));
-const dataDir = path.join(tempRoot, "data");
+const appDir = path.join(tempRoot, "app");
+const dataDir = path.join(appDir, "data");
 const agentsRoot = path.join(tempRoot, "agents");
 const traceFile = path.join(tempRoot, "startup.jsonl");
 fs.mkdirSync(dataDir, { recursive: true });
 fs.mkdirSync(agentsRoot, { recursive: true });
-for (const id of ["agents", "dsh", "doubao", "workbuddy", "claude", "codex", "zcode", "kimi"]) {
-  fs.mkdirSync(path.join(agentsRoot, id, "skills"), { recursive: true });
-}
 
 const AGENT_IDS = ["agents", "dsh", "doubao", "workbuddy", "claude", "codex", "zcode", "kimi"];
 const AGENT_LABELS = ["通用 .agents", "dsh", "豆包", "WorkBuddy", "Claude Code", "Codex", "ZCode", "Kimi"];
+const agentRoot = (id) => path.join(agentsRoot, id, "skills");
+for (const id of AGENT_IDS) {
+  fs.mkdirSync(agentRoot(id), { recursive: true });
+}
+
+// Isolated agent fixtures: Codex built-in skills (.system) + a same-name Claude directory skill.
+const builtinDir = path.join(agentRoot("codex"), ".system");
+for (const name of ["imagegen", "skill-creator", "skill-installer"]) {
+  const dir = path.join(builtinDir, name);
+  fs.mkdirSync(dir, { recursive: true });
+  if (name === "skill-creator") {
+    // Identical content to the library's skill-creator: must be detected as builtin_identical.
+    fs.copyFileSync(path.join(workspace, "vault", "_packs", "skill-creator", "SKILL.md"), path.join(dir, "SKILL.md"));
+  } else {
+    fs.writeFileSync(
+      path.join(dir, "SKILL.md"),
+      `---\nname: ${name}\ndescription: Codex built-in ${name} (read-only fixture)\nversion: 1.0.0\n---\n\n# ${name}\n\n## 只读说明\n\n这是 Codex 内置技能 fixture，SkillManager 只能只读查看，不能修改。\n`,
+    );
+  }
+}
+const claudeExistingDocx = path.join(agentRoot("claude"), "docx");
+fs.mkdirSync(claudeExistingDocx, { recursive: true });
+fs.writeFileSync(path.join(claudeExistingDocx, "keep-marker.txt"), "user-owned docx directory\n");
+fs.writeFileSync(
+  path.join(claudeExistingDocx, "SKILL.md"),
+  "---\nname: docx\ndescription: existing user docx skill with different content\n---\n\n# existing docx\n",
+);
+
 fs.writeFileSync(
   path.join(dataDir, "agents.json"),
   JSON.stringify(
     AGENT_IDS.map((id, index) => ({
       id,
       label: AGENT_LABELS[index],
-      path: path.join(agentsRoot, id, "skills"),
+      path: agentRoot(id),
     })),
     null,
     2,
   ),
 );
+
+// Copy the built exe (+ dynamic loader when present) into the isolated install directory.
+fs.copyFileSync(sourceExe, path.join(appDir, "skillmanager.exe"));
+if (fs.existsSync(sourceDll)) {
+  fs.copyFileSync(sourceDll, path.join(appDir, "WebView2Loader.dll"));
+}
+const exe = path.join(appDir, "skillmanager.exe");
 
 let child;
 let browser;
@@ -91,20 +125,96 @@ async function waitForCdp(port, timeout) {
   throw new Error(`等待 WebView2 CDP 端口 ${port} 超时`);
 }
 
+async function setTargets(page, wantedLabels) {
+  const chip = (label) => page.locator(`[data-testid="target-bar"] button[aria-label^="挂载目标 ${label}"]`);
+  // Add wanted first (never drop below one selected target), then remove unwanted.
+  for (const label of wantedLabels) {
+    const locator = chip(label);
+    if ((await locator.getAttribute("aria-pressed")) !== "true") {
+      await locator.click();
+      await page.waitForFunction(
+        (wanted) => {
+          const el = document.querySelector(`[data-testid="target-bar"] button[aria-label^="挂载目标 ${wanted}"]`);
+          return el?.getAttribute("aria-pressed") === "true" && !el.hasAttribute("disabled");
+        },
+        label,
+        { timeout: 15000 },
+      );
+    }
+  }
+  const labels = await page.evaluate(() =>
+    [...document.querySelectorAll('[data-testid="target-bar"] button[aria-pressed]')].map((el) => ({
+      label: (el.getAttribute("aria-label") ?? "").replace(/^挂载目标 /, "").replace(/（已选中）$/, ""),
+      pressed: el.getAttribute("aria-pressed") === "true",
+    })),
+  );
+  for (const item of labels) {
+    if (item.pressed && !wantedLabels.includes(item.label)) {
+      await chip(item.label).click();
+      await page.waitForFunction(
+        (label) => {
+          const el = document.querySelector(`[data-testid="target-bar"] button[aria-label^="挂载目标 ${label}"]`);
+          return el?.getAttribute("aria-pressed") === "false" && !el.hasAttribute("disabled");
+        },
+        item.label,
+        { timeout: 15000 },
+      );
+    }
+  }
+  await sleep(300);
+}
+
+async function selectPack(page, slug) {
+  const search = page.locator("#global-search");
+  await search.fill(slug);
+  const row = page
+    .locator('[data-testid="sidebar-scroll"]')
+    .getByText(slug, { exact: true })
+    .first();
+  await row.waitFor({ state: "visible", timeout: 15000 });
+  await row.click();
+  await page.waitForFunction(
+    (wanted) => {
+      const heading = document.querySelector("main h1");
+      return (
+        heading?.textContent?.trim() === wanted &&
+        !document.body.innerText.includes("正在加载技能详情") &&
+        document.body.innerText.includes("中文概述")
+      );
+    },
+    slug,
+    { timeout: 20000 },
+  );
+  await sleep(350);
+}
+
+async function headerSwitch(page) {
+  return page.locator("main header button[role='switch']").first();
+}
+
+async function dismissToasts(page) {
+  await page.waitForFunction(
+    () => document.querySelectorAll('[aria-live="polite"] [role="status"], [aria-live="polite"] [role="alert"]').length === 0,
+    null,
+    { timeout: 15000 },
+  );
+}
+
 try {
   const env = {
     ...process.env,
     SKILLMANAGER_HOME: workspace,
-    SKILLMANAGER_DATA_DIR: dataDir,
     SKILLMANAGER_TRACE_FILE: traceFile,
+    SKILLMANAGER_DISABLE_LEGACY_MIGRATION: "1",
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${cdpPort} --remote-allow-origins=*`,
   };
+  delete env.SKILLMANAGER_DATA_DIR;
   child = spawn(exe, [], { env, stdio: "ignore", windowsHide: false });
   child.once("error", (error) => {
     console.error("启动可执行文件失败：", error);
   });
 
-  await waitForCdp(cdpPort, 20000);
+  await waitForCdp(cdpPort, 25000);
   browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
   const context = browser.contexts()[0];
   let page = context.pages()[0];
@@ -122,7 +232,6 @@ try {
   });
   console.log("app_ready=true");
 
-  // Wait for the initial background scan to finish and the cached list to refresh.
   await page.waitForFunction(
     () => {
       const text = document.body.innerText;
@@ -132,87 +241,187 @@ try {
     { timeout: timeoutMs },
   );
   await sleep(500);
-  // Let the scan-complete toast auto-dismiss so the README screenshot stays clean.
-  await page.waitForFunction(() => !/扫描完成/.test(document.body.innerText), null, {
-    timeout: 12000,
-  });
+  await page.waitForFunction(() => !/扫描完成/.test(document.body.innerText), null, { timeout: 12000 });
 
-  const headerStats = await page.evaluate(() => {
-    const header = document.querySelector("header")?.innerText ?? "";
-    return header.replace(/\s+/g, " ").trim();
-  });
+  // 1) Data directory lives under <exe_dir>/data (default, no override).
+  await waitUntil(() => fs.existsSync(path.join(dataDir, "skillmanager.db")), 10000, "data/skillmanager.db 生成");
+  await waitUntil(() => fs.existsSync(path.join(dataDir, "webview")), 10000, "data/webview 生成");
+  if (fs.existsSync(path.join(dataDir, "legacy-appdata"))) {
+    throw new Error("隔离测试不应触发旧 AppData 迁移");
+  }
+  console.log("data_dir_under_exe=ok");
 
-  // Select a real pack via the global search. "docx" also matches other packs' summaries,
-  // so wait for the exact pack-name cell inside the virtualized list.
-  const search = page.locator("#global-search");
-  await search.fill("docx");
-  const docxRow = page
-    .locator('[data-testid="sidebar-scroll"]')
-    .getByText("docx", { exact: true })
-    .first();
-  await docxRow.waitFor({ state: "visible", timeout: 15000 });
-  await docxRow.click();
-  await page.waitForFunction(
-    () => {
-      const heading = document.querySelector("h1");
-      return (
-        heading?.textContent?.trim() === "docx" &&
-        document.body.innerText.includes("中文概述") &&
-        !document.body.innerText.includes("正在加载技能包详情")
-      );
-    },
-    null,
-    { timeout: 15000 },
-  );
-  await sleep(400);
+  const headerText = await page.evaluate(() => (document.querySelector("header")?.innerText ?? "").replace(/\s+/g, " ").trim());
+  if (!/96 技能/.test(headerText) || !/子技能/.test(headerText)) {
+    throw new Error(`顶栏统计不符合预期：${headerText}`);
+  }
+  const targetBarPresent = await page.locator('[data-testid="target-bar"]').count();
+  if (targetBarPresent !== 1) throw new Error("顶栏下方缺少多选目标栏");
+  console.log(`header_stats=${headerText}`);
+
+  // 2) Select docx: python-docx detected from legacy _deps/runtime/python.exe; capture screenshot.
+  await selectPack(page, "docx");
+  await page.waitForFunction(() => document.body.innerText.includes("python-docx") && document.body.innerText.includes("已具备"), null, {
+    timeout: 30000,
+  });
+  console.log("external_dep_python_docx=ok");
+  await dismissToasts(page);
+  await sleep(300);
   fs.mkdirSync(path.dirname(screenshot), { recursive: true });
   await page.screenshot({ path: screenshot });
   console.log(`screenshot=${path.relative(process.cwd(), screenshot)}`);
 
-  // SKILL.md tab with safe rendering marker.
-  const docTab = page.getByRole("tab", { name: /SKILL\.md/ });
-  await docTab.click();
-  await page.waitForFunction(
-    () => document.body.innerText.includes("安全渲染 · 不执行脚本") && document.body.innerText.includes("文档结构"),
-    null,
-    { timeout: 15000 },
+  // 3) Multi-target mount: xlsx mounted to Claude Code + WorkBuddy in one switch, one junction each.
+  await setTargets(page, ["Claude Code", "WorkBuddy"]);
+  await selectPack(page, "xlsx");
+  const xlsxSwitch = await headerSwitch(page);
+  await xlsxSwitch.click();
+  const isDocxLinked = (root) =>
+    fs.existsSync(path.join(root, "xlsx")) && fs.lstatSync(path.join(root, "xlsx")).isSymbolicLink();
+  await waitUntil(
+    () =>
+      fs.readdirSync(agentRoot("claude")).filter((n) => n === "xlsx").length === 1 &&
+      fs.readdirSync(agentRoot("workbuddy")).filter((n) => n === "xlsx").length === 1 &&
+      isDocxLinked(agentRoot("claude")) &&
+      isDocxLinked(agentRoot("workbuddy")),
+    20000,
+    "xlsx 同时挂载到 Claude 与 WorkBuddy",
   );
-  console.log("skill_doc_tab=ok");
-
-  // Scripts & audit tab.
-  const auditTab = page.getByRole("tab", { name: /脚本与审计/ });
-  await auditTab.click();
-  await page.waitForFunction(
-    () => document.body.innerText.includes("启发式安全审计") && document.body.innerText.includes("启发式静态审计，非安全保证"),
-    null,
-    { timeout: 15000 },
+  for (const id of ["claude", "workbuddy"]) {
+    const entries = fs.readdirSync(agentRoot(id));
+    const expected = id === "claude" ? ["docx", "xlsx"] : ["xlsx"];
+    if (JSON.stringify([...entries].sort()) !== JSON.stringify(expected)) {
+      throw new Error(`${id} 目标目录顶层项目不符合预期，实际：${entries.join(",")}`);
+    }
+    if (!fs.existsSync(path.join(agentRoot(id), "xlsx", "SKILL.md"))) {
+      throw new Error(`${id} 联接内无法读取 SKILL.md`);
+    }
+  }
+  if (fs.readdirSync(agentRoot("agents")).length !== 0) {
+    throw new Error("未选中的目标目录不应出现挂载");
+  }
+  const xlsxSource = path.join(workspace, "vault", "_packs", "xlsx", "SKILL.md");
+  await xlsxSwitch.click();
+  await waitUntil(
+    () =>
+      JSON.stringify(fs.readdirSync(agentRoot("claude"))) === JSON.stringify(["docx"]) &&
+      fs.readdirSync(agentRoot("workbuddy")).length === 0,
+    20000,
+    "撤下后两个目标目录恢复原状",
   );
-  const auditText = await page.evaluate(() => document.body.innerText);
-  if (!auditText.includes("脚本与权限")) throw new Error("脚本与权限区未渲染");
-  console.log("security_tab=ok");
+  if (!fs.existsSync(xlsxSource)) throw new Error("撤下后源技能目录被误删");
+  console.log("multi_target_single_link_roundtrip=ok");
 
-  // Mount / unmount round-trip on the isolated agent targets.
-  await page.getByRole("tab", { name: "概览" }).click();
-  await page.waitForFunction(() => document.body.innerText.includes("挂载到智能体"), null, {
+  // 4) Duplicate skip: Claude already has an existing docx directory (different content).
+  await setTargets(page, ["Claude Code"]);
+  await selectPack(page, "docx");
+  await (await headerSwitch(page)).click();
+  await page.waitForFunction(() => document.body.innerText.includes("已跳过重复或内置技能"), null, {
+    timeout: 20000,
+  });
+  const dupText = await page.evaluate(() => document.body.innerText);
+  if (!dupText.includes("同名已有技能且内容不同，已跳过") || !dupText.includes("已有目录技能")) {
+    throw new Error("Claude 已有同名技能跳过提示不完整");
+  }
+  await page.getByRole("button", { name: "知道了" }).click();
+  if (!fs.existsSync(path.join(claudeExistingDocx, "keep-marker.txt"))) {
+    throw new Error("已有 docx 目录内容被改动");
+  }
+  if (fs.lstatSync(claudeExistingDocx).isSymbolicLink()) {
+    throw new Error("已存在的真实目录被替换为链接");
+  }
+  console.log("duplicate_claude_existing_skip=ok");
+
+  // 5) Built-in skip: Codex .system/skill-creator is identical to the library skill.
+  await setTargets(page, ["Codex"]);
+  await selectPack(page, "skill-creator");
+  await (await headerSwitch(page)).click();
+  await page.waitForFunction(() => document.body.innerText.includes("已跳过重复或内置技能"), null, {
+    timeout: 20000,
+  });
+  const builtinSkipText = await page.evaluate(() => document.body.innerText);
+  if (!builtinSkipText.includes("内置技能") || !builtinSkipText.includes("内容完全一致，无需重复挂载")) {
+    throw new Error("Codex 内置技能跳过提示不完整");
+  }
+  await page.getByRole("button", { name: "知道了" }).click();
+  const codexSkillCreator = path.join(builtinDir, "skill-creator");
+  if (!fs.existsSync(path.join(codexSkillCreator, "SKILL.md")) || fs.lstatSync(codexSkillCreator).isSymbolicLink()) {
+    throw new Error("Codex 内置技能目录被改动");
+  }
+  if (fs.readdirSync(agentRoot("codex")).some((n) => n === "skill-creator")) {
+    throw new Error("不应在 Codex 目标根目录重复创建 skill-creator 联接");
+  }
+  console.log("duplicate_codex_builtin_skip=ok");
+
+  // 6) Read-only probe dialog lists Codex .system skills and shows read-only document.
+  await page.getByRole("button", { name: /探查内置技能/ }).click();
+  await page.waitForFunction(() => document.body.innerText.includes("探查内置与已有技能（只读）"), null, {
+    timeout: 15000,
+  });
+  await page.getByRole("button", { name: /^Codex\b/ }).click();
+  await page.waitForFunction(() => document.body.innerText.includes("imagegen"), null, { timeout: 15000 });
+  const probeListText = await page.evaluate(() => document.body.innerText);
+  if (!probeListText.includes(".system")) throw new Error("探查列表未显示 .system 路径");
+  await page.getByRole("button", { name: /imagegen/ }).first().click();
+  await page.waitForFunction(() => document.body.innerText.includes("只读说明") && document.body.innerText.includes("只读"), null, {
+    timeout: 15000,
+  });
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.body.innerText.includes("探查内置与已有技能（只读）"), null, {
     timeout: 10000,
   });
-  const agentRoot = path.join(agentsRoot, AGENT_IDS[0], "skills");
-  const listDir = () => (fs.existsSync(agentRoot) ? fs.readdirSync(agentRoot) : []);
-  // Overview rows use the labels from the isolated agents.json; pick the first target switch inside the mount card.
-  const mountCard = page.locator("section", { hasText: "挂载到智能体" }).first();
-  const firstSwitch = mountCard.locator('button[role="switch"]').first();
-  await firstSwitch.click();
-  await waitUntil(() => listDir().length > 0, 20000, "挂载后出现目录联接");
-  const mountedEntries = listDir();
-  const sourceSkillMd = path.join(workspace, "vault", "_packs", "docx");
-  if (!fs.existsSync(sourceSkillMd)) throw new Error("源技能目录不存在");
-  console.log(`mount_entries=${mountedEntries.join(",")}`);
+  console.log("probe_readonly_codex_system=ok");
 
-  await firstSwitch.click();
-  await waitUntil(() => listDir().length === 0, 20000, "撤下后目录联接清空");
-  if (!fs.existsSync(sourceSkillMd)) throw new Error("撤下后源技能目录被误删");
-  await sleep(300);
-  console.log("mount_roundtrip=ok");
+  // 7) Sub-skill directory tree is collapsed by default for a 1,262-subskill skill.
+  await selectPack(page, "auto-empirical-research-skills");
+  await page.getByRole("tab", { name: /SKILL\.md/ }).click();
+  await page.waitForFunction(
+    () => document.body.innerText.includes("安全渲染 · 不执行脚本") && document.body.innerText.includes("子技能目录"),
+    null,
+    { timeout: 15000 },
+  );
+  const beforeExpand = await page.evaluate(
+    () => document.querySelector('[role="tree"]')?.innerText ?? "",
+  );
+  if (beforeExpand.includes("01-lishix520-academic-paper-skills") || beforeExpand.includes("StatsPAI_skill")) {
+    throw new Error("子技能树默认应折叠，未展开时不应渲染深层子技能");
+  }
+  if (!beforeExpand.includes("skills") || !beforeExpand.includes("plugins")) {
+    throw new Error("子技能树未显示第一层目录");
+  }
+  const initialRows = await page.locator('[role="treeitem"]').count();
+  if (initialRows > 20) throw new Error(`折叠状态下树节点过多：${initialRows}`);
+  const skillsFolder = page.locator('[role="treeitem"]', { hasText: /^skills/ }).first();
+  await skillsFolder.click();
+  await page.waitForFunction(
+    () => (document.querySelector('[role="tree"]')?.innerText ?? "").includes("01-lishix520-academic-paper-skills"),
+    null,
+    { timeout: 10000 },
+  );
+  console.log(`subskill_tree_collapsed_default=ok initial_rows=${initialRows}`);
+
+  // 8) Settings dialog: data dir display and top-bar visibility switch.
+  await page.getByRole("button", { name: "打开设置" }).click();
+  await page.waitForFunction(() => document.body.innerText.includes("技能库与数据") && document.body.innerText.includes("应用更新"), null, {
+    timeout: 15000,
+  });
+  const settingsText = await page.evaluate(() => document.body.innerText);
+  if (!settingsText.includes("app/data") && !settingsText.includes("app\\data")) {
+    throw new Error("设置页未显示安装目录 data 路径");
+  }
+  const kimiSwitch = page.getByRole("switch", { name: "Kimi 在顶栏显示" });
+  await kimiSwitch.click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[role="switch"][aria-label="Kimi 在顶栏显示"]');
+    return el?.getAttribute("aria-checked") === "false" && el.getAttribute("data-state") === "unchecked";
+  }, null, { timeout: 15000 });
+  await sleep(400);
+  await page.getByRole("button", { name: "完成" }).click();
+  await page.waitForFunction(() => !document.body.innerText.includes("技能库与数据"), null, { timeout: 10000 });
+  if ((await page.locator('[data-testid="target-bar"] button[aria-label^="挂载目标 Kimi"]').count()) !== 0) {
+    throw new Error("隐藏 Kimi 后顶栏仍显示 Kimi 芯片");
+  }
+  console.log("settings_data_dir_and_visibility=ok");
 
   const trace = fs.existsSync(traceFile)
     ? fs
@@ -228,11 +437,10 @@ try {
     JSON.stringify({
       event: "e2e_real",
       ok: true,
-      header_stats: headerStats,
-      mount_entries: mountedEntries,
+      version: "1.1.0",
+      data_dir: dataDir,
       source_intact: true,
       startup_trace: trace,
-      agent_root_used: agentRoot,
     }),
   );
   console.log("E2E_REAL_OK");
@@ -250,10 +458,10 @@ try {
   } catch {
     // ignore
   }
-  await sleep(600);
+  await sleep(700);
   if (!keepData) {
     try {
-      fs.rmSync(tempRoot, { recursive: true, force: true });
+      fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
     } catch {
       // ignore
     }

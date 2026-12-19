@@ -1,25 +1,41 @@
 import type {
+  AgentProbe,
   AppError,
+  AppUpdateInfo,
+  AutoUpdateResult,
   BatchInput,
   BatchResult,
   Bootstrap,
   ClearResult,
-  DependencyItem,
+  DependencyInput,
+  DuplicateSkip,
+  ExternalDependency,
   Finding,
   FindingCounts,
+  InstallInput,
+  InstallResult,
   ListQuery,
   PackAgentState,
   PackDetail,
   PackDetailInput,
   PackDetailPack,
   PackListResponse,
+  Prefs,
+  ProbeSkillDocument,
+  ProbedSkill,
+  ReclassifyResult,
   RiskLevel,
   ScriptItem,
   Severity,
   SkillDocInput,
   SkillDocument,
   SkillListResponse,
+  SkillProfileInput,
+  SkillProfileResult,
   SkillSummary,
+  SkillUpdateCompleteEvent,
+  SkillUpdateInfo,
+  SkillUpdateResult,
   StartupMetrics,
   StartupReport,
   SummaryInput,
@@ -36,13 +52,22 @@ interface MockPack {
   name: string;
   kind: string;
   category: string;
+  categorySource: string;
+  profileSource: string;
   summary: string;
   summarySource: string;
+  summaryUpdatedAt: string | null;
   description: string;
   version: string;
   license: string;
   repo: string;
   url: string;
+  owner: string;
+  repoSlug: string;
+  branch: string;
+  subpath: string;
+  ready: string;
+  avail: string;
   riskLevel: RiskLevel;
   riskScore: number;
   skillCount: number;
@@ -52,42 +77,77 @@ interface MockPack {
   scripts: ScriptItem[];
   findings: Finding[];
   findingCounts: FindingCounts;
-  deps: DependencyItem[];
+  deps: Array<DependencyInput & { source?: string }>;
   mounted: Set<string>;
   scannedAt: string;
+  suitableAgents: string[];
+  suitableModels: string[];
+  externalDeps: ExternalDependency[];
 }
 
 interface MockAgent {
   id: string;
   label: string;
   path: string;
+  exists: boolean;
 }
 
 const AGENTS: MockAgent[] = [
-  { id: "agents", label: "通用 .agents", path: "C:\\Users\\demo\\.agents\\skills" },
-  { id: "dsh", label: "dsh", path: "C:\\Users\\demo\\.dsh\\skills" },
-  { id: "doubao", label: "豆包", path: "C:\\Users\\demo\\DoubaoWork\\skills" },
-  { id: "workbuddy", label: "WorkBuddy", path: "C:\\Users\\demo\\.workbuddy\\skills" },
-  { id: "claude", label: "Claude Code", path: "C:\\Users\\demo\\.claude\\skills" },
-  { id: "codex", label: "Codex", path: "C:\\Users\\demo\\.codex\\skills" },
-  { id: "zcode", label: "ZCode", path: "C:\\Users\\demo\\.zcode\\skills" },
-  { id: "kimi", label: "Kimi", path: "C:\\Users\\demo\\.kimi-work\\skills" },
+  { id: "agents", label: "通用 .agents", path: "C:\\Users\\demo\\.agents\\skills", exists: true },
+  { id: "dsh", label: "dsh", path: "C:\\Users\\demo\\.dsh\\skills", exists: true },
+  { id: "doubao", label: "豆包", path: "C:\\Users\\demo\\DoubaoWork\\skills", exists: true },
+  { id: "workbuddy", label: "WorkBuddy", path: "C:\\Users\\demo\\.workbuddy\\skills", exists: true },
+  { id: "claude", label: "Claude Code", path: "C:\\Users\\demo\\.claude\\skills", exists: true },
+  { id: "codex", label: "Codex", path: "C:\\Users\\demo\\.codex\\skills", exists: true },
+  { id: "zcode", label: "ZCode", path: "C:\\Users\\demo\\.zcode\\skills", exists: true },
+  { id: "kimi", label: "Kimi", path: "C:\\Users\\demo\\.kimi-work\\skills", exists: false },
 ];
 
 const CATEGORIES = [
-  "文档与办公",
-  "科研与学术",
-  "工程与开发流程",
-  "前端与界面设计",
-  "图解动画与三维",
-  "视频与多媒体",
-  "浏览器与自动化",
-  "研究与信息获取",
-  "写作内容与自媒体",
-  "营销商业与增长",
-  "平台云与安全",
-  "元技能与效率",
+  "文档办公",
+  "科研学术",
+  "软件开发",
+  "前端设计",
+  "图表可视化",
+  "视频媒体",
+  "浏览器自动化",
+  "搜索调研",
+  "写作内容",
+  "营销增长",
+  "云与安全",
+  "效率方法",
+  "综合合集",
 ];
+
+const CODEX_BUILTINS = [
+  "create-statusline",
+  "imagegen",
+  "match-settings-to-the-task",
+  "openai-docs",
+  "review-agent",
+  "skill-creator",
+  "skill-installer",
+];
+
+function extDep(
+  kind: string,
+  name: string,
+  state: "ok" | "missing",
+  options: { why: string; version?: string; location?: string; command: string; url: string; source?: string },
+): ExternalDependency {
+  return {
+    kind,
+    name,
+    why: options.why,
+    state,
+    location: options.location ?? (state === "ok" ? "C:\\Users\\demo\\SkillManager\\_deps\\runtime" : ""),
+    version: options.version ?? "",
+    detail: state === "ok" ? "已在本机找到" : "未在本机环境中找到",
+    installCommand: options.command,
+    officialUrl: options.url,
+    source: options.source ?? "required",
+  };
+}
 
 const SPECIALS: Array<{
   slug: string;
@@ -99,13 +159,16 @@ const SPECIALS: Array<{
   license: string;
   repo: string;
   skills: string[];
-  deps?: DependencyItem[];
+  deps?: DependencyInput[];
   mounted?: string[];
+  agents?: string[];
+  models?: string[];
+  externalDeps?: ExternalDependency[];
 }> = [
   {
     slug: "docx",
     name: "docx",
-    category: "文档与办公",
+    category: "文档办公",
     summary:
       "读写 Word 文档的全流程技能：解析正文、表格、样式与批注，生成规范排版的 .docx；适合合同审阅、报告汇编和批量文档处理，内置结构校验，避免破坏原有格式。",
     risk: "low",
@@ -113,12 +176,22 @@ const SPECIALS: Array<{
     license: "MIT",
     repo: "anthropics/skills",
     skills: ["docx", "docx-templates", "docx-redline"],
-    mounted: ["workbuddy", "claude"],
+    mounted: ["workbuddy"],
+    agents: ["claude-code", "workbuddy", "通用"],
+    models: ["claude", "通用"],
+    externalDeps: [
+      extDep("pip", "python-docx", "ok", {
+        why: "读写 .docx 文档与样式",
+        version: "1.2.0",
+        command: "pip install python-docx",
+        url: "https://pypi.org/project/python-docx/",
+      }),
+    ],
   },
   {
     slug: "pptx",
     name: "pptx",
-    category: "文档与办公",
+    category: "文档办公",
     summary:
       "从大纲到成稿的演示文稿技能：支持布局模板、图表、讲稿备注与页码体系，可批量替换母版和配色。适合把研究结论快速整理成结构清晰的汇报幻灯片。",
     risk: "low",
@@ -127,11 +200,24 @@ const SPECIALS: Array<{
     repo: "anthropics/skills",
     skills: ["pptx", "pptx-layout", "pptx-notes"],
     mounted: ["workbuddy"],
+    externalDeps: [
+      extDep("pip", "python-pptx", "missing", {
+        why: "生成 .pptx 文件",
+        command: "pip install python-pptx",
+        url: "https://pypi.org/project/python-pptx/",
+      }),
+      extDep("npm", "pptxgenjs", "missing", {
+        why: "文档中提到：npm install -g pptxgenjs",
+        command: "npm install -g pptxgenjs",
+        url: "https://www.npmjs.com/package/pptxgenjs",
+        source: "mentioned",
+      }),
+    ],
   },
   {
     slug: "xlsx",
     name: "xlsx",
-    category: "文档与办公",
+    category: "文档办公",
     summary:
       "处理电子表格的专用技能：读写公式、透视表、条件格式与多工作表结构，支持数据清洗与图表生成。适合财务模型、运营报表和数据核对场景。",
     risk: "none",
@@ -140,11 +226,19 @@ const SPECIALS: Array<{
     repo: "anthropics/skills",
     skills: ["xlsx", "xlsx-formulas"],
     mounted: ["workbuddy", "doubao"],
+    externalDeps: [
+      extDep("pip", "openpyxl", "ok", {
+        why: "读写 .xlsx 工作簿",
+        version: "3.1.5",
+        command: "pip install openpyxl",
+        url: "https://pypi.org/project/openpyxl/",
+      }),
+    ],
   },
   {
     slug: "pdf",
     name: "pdf",
-    category: "文档与办公",
+    category: "文档办公",
     summary:
       "PDF 拆分、合并、提取文本与扫描件 OCR 的技能集合；同时覆盖表单填写与页面转图。涉及本地 OCR 引擎与图像转换工具，缺少运行环境时部分能力会降级。",
     risk: "none",
@@ -153,11 +247,18 @@ const SPECIALS: Array<{
     repo: "anthropics/skills",
     skills: ["pdf", "pdf-forms"],
     mounted: ["workbuddy"],
+    externalDeps: [
+      extDep("pip", "pypdf", "missing", {
+        why: "拆分与合并 PDF",
+        command: "pip install pypdf",
+        url: "https://pypi.org/project/pypdf/",
+      }),
+    ],
   },
   {
     slug: "grill-me",
     name: "grill-me",
-    category: "工程与开发流程",
+    category: "软件开发",
     summary:
       "用连续追问把模糊需求逼问成可执行方案的元技能。它本身只是入口，实际执行依赖 _companions 中的 grilling 与领域建模技能，适合项目启动前澄清边界与取舍。",
     risk: "none",
@@ -165,13 +266,13 @@ const SPECIALS: Array<{
     license: "MIT",
     repo: "mattpocock/skills",
     skills: ["grill-me"],
+    agents: ["claude-code", "codex"],
+    models: ["claude", "gpt"],
     deps: [
       {
         slug: "_companions",
-        name: "同伴技能",
         kind: "hard",
         reason: "SKILL.md 只是入口，实际执行的是 grilling 技能",
-        enabled: false,
       },
     ],
     mounted: ["claude"],
@@ -179,7 +280,7 @@ const SPECIALS: Array<{
   {
     slug: "_companions",
     name: "同伴技能",
-    category: "元技能与效率",
+    category: "效率方法",
     summary:
       "组合技能集合：包含 grilling、domain-modeling、codebase-design 三组互为依赖的底层技能。不单独调用，由 grill-me、code-review 等主技能在流程中自动带出。",
     risk: "none",
@@ -187,12 +288,14 @@ const SPECIALS: Array<{
     license: "MIT",
     repo: "mattpocock/skills",
     skills: ["grilling", "domain-modeling", "codebase-design"],
+    agents: ["claude-code", "codex"],
+    models: ["claude", "gpt"],
     mounted: ["claude"],
   },
   {
     slug: "code-review",
     name: "code-review",
-    category: "工程与开发流程",
+    category: "软件开发",
     summary:
       "双轴代码评审技能：同时检查正确性缺陷与可维护性设计，按阻断级别给出带文件行号的发现。需要同伴技能提供设计判据，可与 setup-matt-pocock-skills 配合使用。",
     risk: "low",
@@ -200,20 +303,13 @@ const SPECIALS: Array<{
     license: "MIT",
     repo: "mattpocock/skills",
     skills: ["code-review", "review-checklist"],
+    agents: ["claude-code", "codex"],
+    models: ["claude", "gpt"],
     deps: [
       {
         slug: "_companions",
-        name: "同伴技能",
         kind: "hard",
         reason: "双轴评审要用 codebase-design 与 domain-modeling 的判据",
-        enabled: true,
-      },
-      {
-        slug: "setup-matt-pocock-skills",
-        name: "setup-matt-pocock-skills",
-        kind: "soft",
-        reason: "双轴评审可配合 setup 技能使用",
-        enabled: false,
       },
     ],
     mounted: ["claude", "workbuddy"],
@@ -221,7 +317,7 @@ const SPECIALS: Array<{
   {
     slug: "frontend-design",
     name: "frontend-design",
-    category: "前端与界面设计",
+    category: "前端设计",
     summary:
       "帮助生成具有明确视觉方向的界面：从字体、配色、布局节奏到动效都给出可执行规范，避免模板化的默认审美。适合落地页、仪表盘和桌面应用界面设计。",
     risk: "none",
@@ -230,11 +326,13 @@ const SPECIALS: Array<{
     repo: "anthropics/skills",
     skills: ["frontend-design", "design-tokens"],
     mounted: ["claude", "workbuddy", "zcode"],
+    agents: ["claude-code", "通用"],
+    models: ["claude"],
   },
   {
     slug: "superpowers",
     name: "superpowers",
-    category: "元技能与效率",
+    category: "效率方法",
     summary:
       "一组覆盖头脑风暴、计划、测试驱动开发与系统化调试的元技能。强调在动手前先写清假设与验证方式，适合作为复杂任务的默认工作流骨架。",
     risk: "medium",
@@ -243,11 +341,13 @@ const SPECIALS: Array<{
     repo: "obra/superpowers",
     skills: ["brainstorming", "writing-plans", "systematic-debugging", "test-driven-development"],
     mounted: ["claude", "codex", "workbuddy"],
+    agents: ["codex", "claude-code"],
+    models: ["gpt", "claude"],
   },
   {
     slug: "ecc",
     name: "ecc",
-    category: "工程与开发流程",
+    category: "软件开发",
     summary:
       "大型工程规范技能集：按语言、框架与质量维度组织 300 余条规则，供代码生成与评审时按需加载。适合团队统一工程约束，降低跨项目风格漂移。",
     risk: "low",
@@ -260,7 +360,7 @@ const SPECIALS: Array<{
   {
     slug: "auto-empirical-research-skills",
     name: "auto-empirical-research-skills",
-    category: "科研与学术",
+    category: "科研学术",
     summary:
       "实证研究自动化套件：覆盖 Python、Stata、R 三种工具链的数据清洗、回归建模、面板与工具变量分析，并输出可复现的表格与附录。包体较大，适合论文实证章节。",
     risk: "high",
@@ -269,11 +369,26 @@ const SPECIALS: Array<{
     repo: "example/empirical-research",
     skills: ["empirical-python", "empirical-stata", "empirical-r", "robustness-checks", "did-analysis", "iv-analysis"],
     mounted: [],
+    agents: ["通用"],
+    models: ["通用"],
+    externalDeps: [
+      extDep("pip", "pandas", "ok", {
+        why: "数据清洗与回归建模",
+        version: "2.2.3",
+        command: "pip install pandas",
+        url: "https://pypi.org/project/pandas/",
+      }),
+      extDep("pip", "stata_setup", "missing", {
+        why: "调用本机 Stata 执行 .do 文件",
+        command: "pip install stata_setup",
+        url: "https://pypi.org/project/stata-setup/",
+      }),
+    ],
   },
   {
     slug: "security-best-practices",
     name: "security-best-practices",
-    category: "平台云与安全",
+    category: "云与安全",
     summary:
       "面向应用代码的安全基线检查表：覆盖认证授权、输入校验、密钥管理、依赖与日志。适合在提交前做快速自检，并输出按风险排序的修复建议。",
     risk: "none",
@@ -282,11 +397,13 @@ const SPECIALS: Array<{
     repo: "example/security-skills",
     skills: ["owasp-top10", "secrets-hygiene", "supply-chain"],
     mounted: [],
+    agents: ["通用", "codex"],
+    models: ["通用"],
   },
   {
     slug: "humanizer-zh",
     name: "humanizer-zh",
-    category: "写作内容与自媒体",
+    category: "写作内容",
     summary:
       "中文写作润色技能：去掉生硬的翻译腔与过度对仗，保留作者原意与信息密度。支持文章、脚本与产品文案三种语气模式，并给出修改理由。",
     risk: "none",
@@ -295,6 +412,8 @@ const SPECIALS: Array<{
     repo: "op7418/Humanizer-zh",
     skills: ["humanizer-zh"],
     mounted: ["doubao"],
+    agents: ["doubao", "workbuddy", "通用"],
+    models: ["通用"],
   },
 ];
 
@@ -344,6 +463,17 @@ echo "validate ${name}"
 `;
 }
 
+function splitRepo(repo: string): { owner: string; repoSlug: string } {
+  const [owner = "", repoSlug = ""] = repo.split("/");
+  return { owner, repoSlug };
+}
+
+function isOfficialRepo(repo: string): boolean {
+  if (!repo.includes("/")) return false;
+  const lower = repo.toLowerCase();
+  return !lower.startsWith("demo-org/") && !lower.startsWith("example/");
+}
+
 function buildMockState() {
   const packs: MockPack[] = [];
   const now = "2026-12-19 14:30:00";
@@ -357,8 +487,8 @@ function buildMockState() {
       id: `${spec.slug}/skills/${skillName}`,
       name: skillName,
       mount: skillName,
-      relDir: `skills/${skillName}`,
-      description: `${spec.name} 包内的技能：${skillName}，负责该流程的一个明确环节。`,
+      relDir: spec.skills.length > 1 ? `skills/${skillName}` : ".",
+      description: `${spec.name} 技能内的子技能：${skillName}，负责该流程的一个明确环节。`,
       version: spec.version,
       license: spec.license,
       allowedTools: idx % 2 === 0 ? "Read, Bash(git:*)" : "Read, Write, Bash",
@@ -454,18 +584,28 @@ function buildMockState() {
     });
     const fileCount = skills.reduce((sum, s) => sum + s.files, 0) + 1;
     const charCount = skills.reduce((sum, s) => sum + s.chars, 0);
+    const { owner, repoSlug } = splitRepo(spec.repo);
     packs.push({
       slug: spec.slug,
       name: spec.name,
       kind: spec.slug === "_companions" ? "companion" : "skill",
       category: spec.category,
+      categorySource: "auto",
+      profileSource: "auto",
       summary: spec.summary,
       summarySource: "ai-official",
+      summaryUpdatedAt: null,
       description: spec.summary.split("：")[0],
       version: spec.version,
       license: spec.license,
       repo: spec.repo,
       url: `https://github.com/${spec.repo}`,
+      owner,
+      repoSlug,
+      branch: "main",
+      subpath: "",
+      ready: "是",
+      avail: "解压即用",
       riskLevel: spec.risk,
       riskScore: riskScore(spec.risk),
       skillCount: skills.length,
@@ -478,6 +618,9 @@ function buildMockState() {
       deps: spec.deps ?? [],
       mounted: new Set(spec.mounted ?? []),
       scannedAt: now,
+      suitableAgents: spec.agents ?? ["通用"],
+      suitableModels: spec.models ?? ["通用"],
+      externalDeps: spec.externalDeps ?? [],
     });
   };
   for (const spec of SPECIALS) addPack(spec);
@@ -488,22 +631,54 @@ function buildMockState() {
     const risk: RiskLevel = riskRoll > 0.94 ? "high" : riskRoll > 0.82 ? "medium" : riskRoll > 0.6 ? "low" : "none";
     const slug = `skill-pack-${String(i).padStart(3, "0")}`;
     const skillTotal = 1 + Math.floor(rand() * 4);
-    const spec = {
+    const spec: (typeof SPECIALS)[number] = {
       slug,
       name: `skill-pack-${String(i).padStart(3, "0")}`,
       category,
-      summary: `面向「${category}」场景的本地技能包 #${i}：覆盖资料整理、步骤编排与结果校验，提供可直接加载的 SKILL.md 说明与少量辅助脚本。适合作为日常工作流的补充能力。`,
+      summary: `面向「${category}」场景的本地技能 #${i}：覆盖资料整理、步骤编排与结果校验，提供可直接加载的 SKILL.md 说明与少量辅助脚本。适合作为日常工作流的补充能力。`,
       risk,
       version: `v${1 + (i % 4)}.${i % 10}.${i % 7}`,
       license: i % 5 === 0 ? "Apache-2.0" : "MIT",
       repo: `demo-org/${slug}`,
       skills: Array.from({ length: skillTotal }, (_, k) => `${slug}-part-${k + 1}`),
       mounted: i % 9 === 0 ? ["workbuddy"] : i % 13 === 0 ? ["claude", "workbuddy"] : [],
+      agents: ["通用"],
+      models: ["通用"],
     };
     addPack(spec);
   }
 
-  return { packs, workspace: "C:\\Users\\demo\\SkillManager", lastScanAt: now };
+  const prefs: Prefs = {
+    visibleAgents: AGENTS.filter((a) => a.exists).map((a) => a.id),
+    selectedAgents: ["workbuddy"],
+    theme: "system",
+    autoCheckUpdates: false,
+    autoCheckIntervalDays: 3,
+    autoUpdateDownload: false,
+    updateRepo: "",
+    lastUpdateCheckAt: null,
+  };
+
+  return {
+    packs,
+    workspace: "C:\\Users\\demo\\SkillManager",
+    dataDir: "C:\\Users\\demo\\SkillManager\\data",
+    lastScanAt: now,
+    prefs,
+    packUpdates: {
+      superpowers: {
+        slug: "superpowers",
+        status: "update_available",
+        localVersion: "main@c2e7d01",
+        remoteSha: "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
+        remoteRef: "main",
+        checkedAt: now,
+        message: "发现新提交 9f8e7d6（上次记录 c2e7d01）",
+        officialUrl: "https://github.com/obra/superpowers",
+      },
+    } as Record<string, SkillUpdateInfo>,
+    appUpdate: null as AppUpdateInfo | null,
+  };
 }
 
 let state: ReturnType<typeof buildMockState> | null = null;
@@ -516,52 +691,193 @@ function makeError(code: string, message: string): AppError {
   return { code, message };
 }
 
-function packFromRecord(p: MockPack, agentId: string) {
-  return {
-    pack: {
-      slug: p.slug,
-      name: p.name,
-      kind: p.kind,
-      category: p.category,
-      summary: p.summary,
-      summarySource: p.summarySource,
-      summaryUpdatedAt: null,
-      description: p.description,
-      version: p.version,
-      license: p.license,
-      repo: p.repo,
-      url: p.url,
-      owner: p.repo.split("/")[0] ?? "",
-      repoSlug: p.repo.split("/")[1] ?? "",
-      branch: "main",
-      subpath: "",
-      ready: "是",
-      avail: "解压即用",
-      skillCount: p.skillCount,
-      fileCount: p.fileCount,
-      charCount: p.charCount,
-      riskLevel: p.riskLevel,
-      riskScore: p.riskScore,
-      scannedAt: p.scannedAt,
-    } satisfies PackDetailPack,
-    agentStates: AGENTS.map(
-      (a): PackAgentState => ({
-        id: a.id,
-        label: a.label,
-        path: a.path,
-        exists: a.id !== "kimi" || agentId === "kimi",
-        enabled: p.mounted.has(a.id),
-      }),
-    ),
-    deps: p.deps.map((d) => ({
-      ...d,
-      enabled: getState().packs.find((x) => x.slug === d.slug)?.mounted.has(agentId) ?? false,
-    })),
-  };
+function nowString(): string {
+  return "2026-12-20 10:00:00";
 }
 
-function filterPacks(input: ListQuery, _forCounts = false): MockPack[] {
+export function normalizeMockName(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function buildProbes(): AgentProbe[] {
   const s = getState();
+  return AGENTS.map((agent) => {
+    const skills: ProbedSkill[] = [];
+    if (agent.exists) {
+      if (agent.id === "codex") {
+        for (const name of CODEX_BUILTINS) {
+          const base = `${agent.path}\\.system\\${name}`;
+          skills.push({
+            key: base,
+            name,
+            kind: "builtin",
+            path: base,
+            skillMdPath: `${base}\\SKILL.md`,
+            description: `${name} 是 Codex 自带的系统技能，只读展示，SkillManager 不会修改它。`,
+            version: "",
+            packSlug: null,
+          });
+        }
+      }
+      if (agent.id === "claude") {
+        const existing = `${agent.path}\\docx`;
+        skills.push({
+          key: existing,
+          name: "docx",
+          kind: "existing",
+          path: existing,
+          skillMdPath: `${existing}\\SKILL.md`,
+          description: "本机 Claude Code 目录中已存在同名技能（内容与技能库不同）。",
+          version: "v1.3.9",
+          packSlug: null,
+        });
+        const plugin = "C:\\Users\\demo\\.claude\\plugins\\cache\\anthropic\\skill-creator\\1.0.0\\skills\\skill-creator";
+        skills.push({
+          key: plugin,
+          name: "skill-creator",
+          kind: "plugin",
+          path: plugin,
+          skillMdPath: `${plugin}\\SKILL.md`,
+          description: "由 Claude Code 插件缓存提供的技能。",
+          version: "",
+          packSlug: null,
+        });
+      }
+      if (agent.id === "workbuddy") {
+        const existing = "C:\\Users\\demo\\.workbuddy\\connectors\\skills\\workbuddy-connector-helper";
+        skills.push({
+          key: existing,
+          name: "workbuddy-connector-helper",
+          kind: "existing",
+          path: existing,
+          skillMdPath: `${existing}\\SKILL.md`,
+          description: "WorkBuddy 连接器自带技能。",
+          version: "",
+          packSlug: null,
+        });
+      }
+      for (const pack of s.packs) {
+        if (!pack.mounted.has(agent.id)) continue;
+        if (skills.some((skill) => skill.kind !== "managed" && normalizeMockName(skill.name) === normalizeMockName(pack.slug))) {
+          continue;
+        }
+        skills.push({
+          key: `${agent.path}\\${pack.slug}`,
+          name: pack.slug,
+          kind: "managed",
+          path: `${agent.path}\\${pack.slug}`,
+          skillMdPath: "",
+          description: "由 SkillManager 挂载（目录联接指向 vault/_packs）。",
+          version: pack.version,
+          packSlug: pack.slug,
+        });
+      }
+    }
+    return {
+      agentId: agent.id,
+      label: agent.label,
+      path: agent.path,
+      exists: agent.exists,
+      skills,
+      truncated: false,
+    };
+  });
+}
+
+function findDuplicateFor(pack: MockPack, agentId: string, probes: AgentProbe[]): DuplicateSkip | null {
+  const probe = probes.find((item) => item.agentId === agentId);
+  if (!probe) return null;
+  const candidates = new Set([normalizeMockName(pack.slug), normalizeMockName(pack.name)].filter(Boolean));
+  for (const existing of probe.skills) {
+    if (existing.kind === "managed") continue;
+    const existingName = normalizeMockName(existing.name);
+    const base = existing.path.split(/[\\/]/).filter(Boolean).pop() ?? "";
+    if (!candidates.has(existingName) && !candidates.has(normalizeMockName(base))) continue;
+    const builtin = existing.kind === "builtin" || existing.kind === "plugin";
+    return {
+      agentId,
+      name: pack.name,
+      slug: pack.slug,
+      reason: builtin ? "builtin_conflict" : "existing_conflict",
+      existingKind: existing.kind,
+      existingPath: existing.path,
+      existingName: existing.name,
+    };
+  }
+  return null;
+}
+
+function resolveAgentIds(agentIds: string[] | undefined): string[] {
+  const s = getState();
+  if (agentIds && agentIds.length) return agentIds;
+  return s.prefs.selectedAgents;
+}
+
+function mountedOnAll(pack: MockPack, agentIds: string[]): boolean {
+  return agentIds.length > 0 && agentIds.every((id) => pack.mounted.has(id));
+}
+
+function packFromRecord(p: MockPack, agentIds: string[]) {
+  const s = getState();
+  const pack: PackDetailPack = {
+    slug: p.slug,
+    name: p.name,
+    kind: p.kind,
+    category: p.category,
+    summary: p.summary,
+    summarySource: p.summarySource,
+    summaryUpdatedAt: p.summaryUpdatedAt,
+    description: p.description,
+    version: p.version,
+    license: p.license,
+    repo: p.repo,
+    url: p.url,
+    owner: p.owner,
+    repoSlug: p.repoSlug,
+    branch: p.branch,
+    subpath: p.subpath,
+    ready: p.ready,
+    avail: p.avail,
+    skillCount: p.skillCount,
+    fileCount: p.fileCount,
+    charCount: p.charCount,
+    riskLevel: p.riskLevel,
+    riskScore: p.riskScore,
+    scannedAt: p.scannedAt,
+    suitableAgents: p.suitableAgents,
+    suitableModels: p.suitableModels,
+    categorySource: p.categorySource,
+    profileSource: p.profileSource,
+  };
+  const agentStates: PackAgentState[] = AGENTS.map((a) => ({
+    id: a.id,
+    label: a.label,
+    path: a.path,
+    exists: a.exists,
+    enabled: p.mounted.has(a.id),
+    visible: s.prefs.visibleAgents.includes(a.id),
+  }));
+  const resolvedDeps = p.deps.map((d) => {
+    const target = s.packs.find((x) => x.slug === d.slug);
+    return {
+      slug: d.slug,
+      name: target?.name ?? d.slug,
+      kind: d.kind,
+      reason: d.reason,
+      enabled: target ? mountedOnAll(target, agentIds) : false,
+      source: d.source ?? "auto",
+    };
+  });
+  return { pack, agentStates, deps: resolvedDeps };
+}
+
+function filterPacks(input: ListQuery): MockPack[] {
+  const s = getState();
+  const agentIds = resolveAgentIds(input.agentIds);
   const q = input.query.trim().toLowerCase();
   const result: MockPack[] = [];
   for (const p of s.packs) {
@@ -570,21 +886,96 @@ function filterPacks(input: ListQuery, _forCounts = false): MockPack[] {
       const haystack = `${p.name} ${p.slug} ${p.summary} ${p.category} ${p.skills.map((x) => `${x.name} ${x.description} ${x.relDir}`).join(" ")}`.toLowerCase();
       if (!haystack.includes(q)) continue;
     }
-    if (input.filter === "enabled" && !p.mounted.has(input.agentId)) continue;
+    if (input.filter === "enabled" && !mountedOnAll(p, agentIds)) continue;
     if (input.filter === "risk" && p.riskLevel === "none") continue;
     result.push(p);
   }
   return result;
 }
 
+function checkAppUpdateMock(): AppUpdateInfo {
+  const s = getState();
+  const repo = s.prefs.updateRepo.trim();
+  const checkedAt = nowString();
+  let info: AppUpdateInfo;
+  if (!repo) {
+    info = {
+      status: "not_configured",
+      currentVersion: "1.1.0",
+      latestVersion: "",
+      releaseUrl: "",
+      notes: "",
+      publishedAt: "",
+      assets: [],
+      checkedAt,
+      message: "尚未配置更新源仓库（owner/repo）",
+      downloadedPath: null,
+    };
+  } else if (repo === "error/network") {
+    info = {
+      status: "error",
+      currentVersion: "1.1.0",
+      latestVersion: "",
+      releaseUrl: "",
+      notes: "",
+      publishedAt: "",
+      assets: [],
+      checkedAt,
+      message: "网络不可达：mock transport error",
+      downloadedPath: null,
+    };
+  } else if (repo === "demo/update" || repo === "demo/updates") {
+    const tag = "v1.2.0";
+    const notes = "## 更新内容\n- 示例：改进挂载与更新体验\n- 示例：修复若干问题";
+    info = {
+      status: "update_available",
+      currentVersion: "1.1.0",
+      latestVersion: "1.2.0",
+      releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
+      notes,
+      publishedAt: "2026-12-20T08:00:00Z",
+      assets: [
+        {
+          name: "SkillManager_1.2.0_x64-setup.exe",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.2.0_x64-setup.exe`,
+          size: 5242880,
+        },
+        {
+          name: "SkillManager_1.2.0_x64-portable.zip",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.2.0_x64-portable.zip`,
+          size: 4194304,
+        },
+      ],
+      checkedAt,
+      message: "发现新版本 v1.2.0（当前 v1.1.0）",
+      downloadedPath: null,
+    };
+  } else {
+    info = {
+      status: "up_to_date",
+      currentVersion: "1.1.0",
+      latestVersion: "1.1.0",
+      releaseUrl: `https://github.com/${repo}/releases/latest`,
+      notes: "",
+      publishedAt: "",
+      assets: [],
+      checkedAt,
+      message: "已是最新版本 v1.1.0",
+      downloadedPath: null,
+    };
+  }
+  s.appUpdate = info;
+  s.prefs.lastUpdateCheckAt = checkedAt;
+  return info;
+}
+
 export async function mockInvoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   const s = getState();
   switch (command) {
     case "bootstrap": {
-      const agentId = AGENTS.find((a) => a.id === "workbuddy")?.id ?? AGENTS[0].id;
-      const mounted = s.packs.filter((p) => p.mounted.has(agentId)).length;
+      const selected = s.prefs.selectedAgents;
       const boot: Bootstrap = {
-        version: "1.0.0",
+        version: "1.1.0",
         workspace: {
           configured: true,
           root: s.workspace,
@@ -592,21 +983,27 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
           source: "mock",
           error: null,
         },
+        dataDir: s.dataDir,
         agents: AGENTS.map((a) => ({
-          ...a,
-          exists: a.id !== "kimi",
+          id: a.id,
+          label: a.label,
+          path: a.path,
+          exists: a.exists,
           count: s.packs.filter((p) => p.mounted.has(a.id)).length,
         })),
+        prefs: { ...s.prefs, visibleAgents: [...s.prefs.visibleAgents], selectedAgents: [...s.prefs.selectedAgents] },
         stats: {
-          packs: s.packs.length,
-          skills: s.packs.reduce((n, p) => n + p.skillCount, 0),
-          mountedCurrent: mounted,
-          riskPacks: s.packs.filter((p) => p.riskLevel !== "none").length,
+          skills: s.packs.length,
+          subSkills: s.packs.reduce((n, p) => n + p.skillCount, 0),
+          mountedSelected: s.packs.filter((p) => mountedOnAll(p, selected)).length,
+          riskSkills: s.packs.filter((p) => p.riskLevel !== "none").length,
         },
         categories: CATEGORIES.map((name) => ({
           name,
           count: s.packs.filter((p) => p.category === name).length,
-        })).sort((a, b) => b.count - a.count),
+        }))
+          .filter((c) => c.count > 0)
+          .sort((a, b) => b.count - a.count),
         scan: {
           state: "done",
           mode: "incremental",
@@ -623,6 +1020,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
     }
     case "list_packs": {
       const input = (args?.input ?? {}) as ListQuery;
+      const agentIds = resolveAgentIds(input.agentIds);
       const items = filterPacks(input)
         .map((p) => ({
           slug: p.slug,
@@ -630,25 +1028,29 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
           kind: p.kind,
           category: p.category,
           summary: p.summary,
+          summarySource: p.summarySource,
           skillCount: p.skillCount,
           version: p.version,
           license: p.license,
           riskLevel: p.riskLevel,
           riskScore: p.riskScore,
           mountedAgents: [...p.mounted],
-          enabled: p.mounted.has(input.agentId),
+          enabled: mountedOnAll(p, agentIds),
+          updateAvailable: s.packUpdates[p.slug]?.status === "update_available",
+          suitableAgents: p.suitableAgents,
+          suitableModels: p.suitableModels,
         }))
         .sort((a, b) => a.name.localeCompare(b.name));
-      const all = filterPacks({ ...input, filter: "all" }, true);
-      const enabled = filterPacks({ ...input, filter: "enabled" }, true);
-      const risk = filterPacks({ ...input, filter: "risk" }, true);
+      const all = filterPacks({ ...input, filter: "all" });
+      const enabled = filterPacks({ ...input, filter: "enabled" });
+      const risk = filterPacks({ ...input, filter: "risk" });
       const response: PackListResponse = {
         items,
         total: items.length,
         counts: { all: all.length, enabled: enabled.length, risk: risk.length },
         categories: CATEGORIES.map((name) => ({
           name,
-          count: filterPacks({ ...input, category: name }, true).length,
+          count: filterPacks({ ...input, category: name, filter: "all" }).length,
         }))
           .filter((c) => c.count > 0)
           .sort((a, b) => b.count - a.count),
@@ -657,12 +1059,13 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
     }
     case "list_skills": {
       const input = (args?.input ?? {}) as ListQuery;
+      const agentIds = resolveAgentIds(input.agentIds);
       const q = input.query.trim().toLowerCase();
-      const packs = filterPacks({ ...input, filter: "all" }, true);
+      const packs = filterPacks({ ...input, filter: "all" });
       const items = packs.flatMap((p) =>
         p.skills
           .filter((sk) => {
-            if (input.filter === "enabled" && !p.mounted.has(input.agentId)) return false;
+            if (input.filter === "enabled" && !mountedOnAll(p, agentIds)) return false;
             if (input.filter === "risk" && sk.riskLevel === "none") return false;
             if (!q) return true;
             return `${sk.name} ${sk.description} ${sk.relDir} ${p.name} ${p.summary}`.toLowerCase().includes(q);
@@ -679,7 +1082,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
             files: sk.files,
             riskLevel: sk.riskLevel,
             category: p.category,
-            enabled: p.mounted.has(input.agentId),
+            enabled: mountedOnAll(p, agentIds),
           })),
       );
       const response: SkillListResponse = { items, total: items.length };
@@ -688,8 +1091,9 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
     case "get_pack_detail": {
       const input = (args?.input ?? {}) as PackDetailInput;
       const p = s.packs.find((x) => x.slug === input.slug);
-      if (!p) throw makeError("NOT_FOUND", `未找到技能包：${input.slug}`);
-      const base = packFromRecord(p, input.agentId);
+      if (!p) throw makeError("NOT_FOUND", `未找到技能：${input.slug}`);
+      const agentIds = resolveAgentIds(input.agentIds);
+      const base = packFromRecord(p, agentIds);
       const detail: PackDetail = {
         pack: base.pack,
         agents: base.agentStates,
@@ -702,6 +1106,8 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
         findingTotal: p.findings.length,
         findingsTruncated: false,
         findingCounts: p.findingCounts,
+        externalDeps: p.externalDeps,
+        update: s.packUpdates[p.slug] ?? null,
       };
       return detail as T;
     }
@@ -741,62 +1147,93 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
           return doc as T;
         }
       }
-      throw makeError("NOT_FOUND", `未找到技能：${input.skillId}`);
+      throw makeError("NOT_FOUND", `未找到子技能：${input.skillId}`);
     }
     case "set_pack_enabled": {
       const input = (args?.input ?? {}) as ToggleInput;
       const p = s.packs.find((x) => x.slug === input.packSlug);
-      if (!p) throw makeError("NOT_FOUND", `未找到技能包：${input.packSlug}`);
-      if (!AGENTS.some((a) => a.id === input.agentId)) throw makeError("INVALID_ARGUMENT", "未知的智能体目标");
-      const added: string[] = [];
-      const apply = (target: MockPack) => {
-        if (input.enabled) {
-          if (!target.mounted.has(input.agentId)) {
-            target.mounted.add(input.agentId);
-            added.push(target.slug);
-          }
-        } else if (target.mounted.delete(input.agentId)) {
-          // removed
+      if (!p) throw makeError("NOT_FOUND", `未找到技能：${input.packSlug}`);
+      const agentIds = resolveAgentIds(input.agentIds);
+      const probes = buildProbes();
+      const succeeded: ToggleResult[] = [];
+      const failed: BatchResult["failed"] = [];
+      for (const agentId of agentIds) {
+        if (!AGENTS.some((a) => a.id === agentId)) {
+          failed.push({ packSlug: p.slug, agentId, error: makeError("INVALID_ARGUMENT", "未知的智能体目标") });
+          continue;
         }
-      };
-      if (input.enabled) {
-        const visit = (pack: MockPack, seen: Set<string>) => {
+        if (!input.enabled) {
+          p.mounted.delete(agentId);
+          succeeded.push({ packSlug: p.slug, agentId, enabled: false, addedPacks: [], warnings: [], skipped: [] });
+          continue;
+        }
+        const dup = findDuplicateFor(p, agentId, probes);
+        if (dup) {
+          succeeded.push({
+            packSlug: p.slug,
+            agentId,
+            enabled: false,
+            addedPacks: [],
+            warnings: [],
+            skipped: [dup],
+          });
+          continue;
+        }
+        const added: string[] = [];
+        const warnings: string[] = [];
+        const skipped: DuplicateSkip[] = [];
+        const visit = (pack: MockPack, seen: Set<string>, isDep: boolean) => {
           if (seen.has(pack.slug)) return;
           seen.add(pack.slug);
           for (const dep of pack.deps) {
-            if (dep.kind === "hard") {
-              const target = s.packs.find((x) => x.slug === dep.slug);
-              if (target) visit(target, seen);
+            if (dep.kind !== "hard") continue;
+            const target = s.packs.find((x) => x.slug === dep.slug);
+            if (!target) continue;
+            const depDup = findDuplicateFor(target, agentId, probes);
+            if (depDup) {
+              skipped.push(depDup);
+              continue;
+            }
+            visit(target, seen, true);
+          }
+          if (!isDep) {
+            const selfDup = findDuplicateFor(pack, agentId, probes);
+            if (selfDup) {
+              skipped.push(selfDup);
+              return;
             }
           }
-          apply(pack);
+          if (!pack.mounted.has(agentId)) {
+            pack.mounted.add(agentId);
+            added.push(pack.slug);
+          }
+          if (isDep) warnings.push(`同时启用了依赖技能：${pack.slug}`);
         };
-        visit(p, new Set());
-      } else {
-        apply(p);
+        visit(p, new Set(), false);
+        const mainMounted = p.mounted.has(agentId);
+        succeeded.push({
+          packSlug: p.slug,
+          agentId,
+          enabled: mainMounted,
+          addedPacks: added,
+          warnings,
+          skipped,
+        });
       }
-      const result: ToggleResult = {
-        packSlug: p.slug,
-        agentId: input.agentId,
-        enabled: input.enabled,
-        addedPacks: added,
-        warnings: [],
-      };
+      const result: BatchResult = { succeeded, failed };
       return result as T;
     }
     case "batch_set_enabled": {
       const input = (args?.input ?? {}) as BatchInput;
+      const agentIds = resolveAgentIds(input.agentIds);
       const succeeded: ToggleResult[] = [];
       const failed: BatchResult["failed"] = [];
       for (const slug of input.packs) {
-        try {
-          const r = await mockInvoke<ToggleResult>("set_pack_enabled", {
-            input: { packSlug: slug, agentId: input.agentId, enabled: input.enabled },
-          });
-          succeeded.push(r);
-        } catch (error) {
-          failed.push({ packSlug: slug, error: error as AppError });
-        }
+        const r = (await mockInvoke("set_pack_enabled", {
+          input: { packSlug: slug, agentIds, enabled: input.enabled },
+        })) as BatchResult;
+        succeeded.push(...r.succeeded);
+        failed.push(...r.failed);
       }
       const result: BatchResult = { succeeded, failed };
       return result as T;
@@ -820,18 +1257,316 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
     case "update_summary": {
       const input = (args?.input ?? {}) as SummaryInput;
       const p = s.packs.find((x) => x.slug === input.packSlug);
-      if (!p) throw makeError("NOT_FOUND", `未找到技能包：${input.packSlug}`);
+      if (!p) throw makeError("NOT_FOUND", `未找到技能：${input.packSlug}`);
       const trimmed = input.summary.trim();
       if (trimmed.length > 2000) throw makeError("INVALID_ARGUMENT", "中文概述最多 2000 个字符");
       p.summary = trimmed;
       p.summarySource = "manual";
+      p.summaryUpdatedAt = nowString();
       const result: SummaryResult = {
         slug: p.slug,
         summary: trimmed,
         summarySource: "manual",
-        summaryUpdatedAt: "2026-12-19 15:00:00",
+        summaryUpdatedAt: p.summaryUpdatedAt,
       };
       return result as T;
+    }
+    case "update_skill_profile": {
+      const input = (args?.input ?? {}) as SkillProfileInput;
+      const p = s.packs.find((x) => x.slug === input.slug);
+      if (!p) throw makeError("NOT_FOUND", `未找到技能：${input.slug}`);
+      const category = input.category.trim();
+      if (!category || category.length > 40) throw makeError("INVALID_ARGUMENT", "分类名称需为 1–40 个字符");
+      const cleanTags = (tags: string[]) =>
+        Array.from(new Set(tags.map((t) => t.trim()).filter((t) => t && t.length <= 40))).slice(0, 12);
+      const agents = cleanTags(input.suitableAgents ?? []);
+      const models = cleanTags(input.suitableModels ?? []);
+      const deps: Array<DependencyInput & { source?: string }> = [];
+      for (const dep of input.dependencies ?? []) {
+        const targetSlug = dep.slug.trim();
+        if (!targetSlug || targetSlug === input.slug) throw makeError("INVALID_ARGUMENT", "依赖目标不能为空或指向自身");
+        if (dep.kind !== "hard" && dep.kind !== "soft") throw makeError("INVALID_ARGUMENT", "依赖类型只能是 hard 或 soft");
+        if (!s.packs.some((x) => x.slug === targetSlug)) throw makeError("INVALID_ARGUMENT", `依赖目标技能不存在：${targetSlug}`);
+        if (deps.some((d) => d.slug === targetSlug && d.kind === dep.kind)) continue;
+        deps.push({ slug: targetSlug, kind: dep.kind, reason: dep.reason.trim().slice(0, 200), source: "manual" });
+      }
+      p.category = category;
+      p.categorySource = "manual";
+      p.suitableAgents = agents;
+      p.suitableModels = models;
+      p.profileSource = "manual";
+      p.deps = deps;
+      const result: SkillProfileResult = {
+        slug: p.slug,
+        category,
+        suitableAgents: agents,
+        suitableModels: models,
+        dependencies: packFromRecord(p, s.prefs.selectedAgents).deps.map((d) => ({ ...d, source: "manual" })),
+      };
+      return result as T;
+    }
+    case "reclassify_all": {
+      for (const p of s.packs) p.categorySource = "auto";
+      const result: ReclassifyResult = { updated: s.packs.length };
+      return result as T;
+    }
+    case "update_prefs": {
+      const input = (args?.input ?? {}) as Prefs;
+      const validIds = AGENTS.map((a) => a.id);
+      let visible = Array.from(new Set((input.visibleAgents ?? []).filter((id) => validIds.includes(id))));
+      if (visible.length === 0) visible = AGENTS.filter((a) => a.exists).map((a) => a.id);
+      let selected = Array.from(new Set((input.selectedAgents ?? []).filter((id) => visible.includes(id))));
+      if (selected.length === 0) selected = [visible[0]];
+      const allowedIntervals = [0, 1, 3, 7, 14, 30];
+      const next: Prefs = {
+        visibleAgents: visible,
+        selectedAgents: selected,
+        theme: ["light", "dark", "system"].includes(input.theme) ? input.theme : "system",
+        autoCheckUpdates: Boolean(input.autoCheckUpdates),
+        autoCheckIntervalDays: allowedIntervals.includes(input.autoCheckIntervalDays) ? input.autoCheckIntervalDays : 3,
+        autoUpdateDownload: Boolean(input.autoUpdateDownload),
+        updateRepo: (input.updateRepo ?? "").trim(),
+        lastUpdateCheckAt: s.prefs.lastUpdateCheckAt ?? null,
+      };
+      if (next.updateRepo && !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(next.updateRepo)) {
+        throw makeError("INVALID_ARGUMENT", "更新源仓库格式应为 owner/repo");
+      }
+      s.prefs = next;
+      return { ...next, visibleAgents: [...next.visibleAgents], selectedAgents: [...next.selectedAgents] } as T;
+    }
+    case "install_skill": {
+      const input = (args?.input ?? {}) as InstallInput;
+      if (!input.path?.trim()) throw makeError("INVALID_ARGUMENT", "请选择要安装的文件夹或 ZIP 文件");
+      if (input.kind !== "folder" && input.kind !== "zip") throw makeError("INVALID_ARGUMENT", "来源类型只能是 folder 或 zip");
+      const base = input.path.trim().split(/[\\/]/).filter(Boolean).pop() ?? "skill";
+      const fromPath = base.replace(/\.zip$/i, "");
+      const rawSlug = (input.slug?.trim() || fromPath).toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff._-]+/g, "-").replace(/^-+|-+$/g, "") || "skill";
+      if (s.packs.some((x) => x.slug === rawSlug)) {
+        throw makeError("CONFLICT", `技能目录已存在：${rawSlug}（不会覆盖已有技能）`);
+      }
+      const category = input.category?.trim() || "效率方法";
+      const skill: SkillSummary = {
+        id: `${rawSlug}/SKILL.md`,
+        name: rawSlug,
+        mount: rawSlug,
+        relDir: ".",
+        description: "",
+        version: "",
+        license: "",
+        allowedTools: "",
+        chars: 0,
+        files: 1,
+        riskLevel: "none",
+      };
+      const now = nowString();
+      s.packs.push({
+        slug: rawSlug,
+        name: rawSlug,
+        kind: "skill",
+        category,
+        categorySource: input.category ? "manual" : "auto",
+        profileSource: "auto",
+        summary: "",
+        summarySource: "",
+        summaryUpdatedAt: null,
+        description: "",
+        version: "",
+        license: "",
+        repo: "",
+        url: "",
+        owner: "",
+        repoSlug: "",
+        branch: "",
+        subpath: "",
+        ready: "是",
+        avail: "本地导入",
+        riskLevel: "none",
+        riskScore: 0,
+        skillCount: 1,
+        fileCount: 1,
+        charCount: 0,
+        skills: [skill],
+        scripts: [],
+        findings: [],
+        findingCounts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+        deps: [],
+        mounted: new Set(),
+        scannedAt: now,
+        suitableAgents: ["通用"],
+        suitableModels: ["通用"],
+        externalDeps: [],
+      });
+      const result: InstallResult = {
+        slug: rawSlug,
+        name: rawSlug,
+        subSkills: 1,
+        category,
+      };
+      return result as T;
+    }
+    case "probe_agents":
+      return buildProbes() as T;
+    case "get_probed_skill_document": {
+      const input = (args?.input ?? {}) as { agentId: string; path: string };
+      const probe = buildProbes().find((item) => item.agentId === input.agentId);
+      if (!probe) throw makeError("INVALID_ARGUMENT", `未知的智能体：${input.agentId}`);
+      const skill = probe.skills.find((item) => item.path === input.path || item.key === input.path);
+      if (!skill) throw makeError("PATH_ESCAPE", "探查路径越过了该智能体允许的只读目录");
+      if (skill.kind === "managed") throw makeError("INVALID_ARGUMENT", "由 SkillManager 挂载的技能请在左侧技能库中查看");
+      const doc: ProbeSkillDocument = {
+        agentId: input.agentId,
+        name: skill.name,
+        kind: skill.kind,
+        path: skill.path,
+        skillMdPath: skill.skillMdPath,
+        frontmatter: {
+          name: skill.name,
+          description: skill.description,
+          version: skill.version,
+          license: "",
+          allowedTools: "",
+        },
+        headings: [
+          { level: 1, text: skill.name },
+          { level: 2, text: "只读说明" },
+        ],
+        body: `# ${skill.name}\n\n${skill.description}\n\n## 只读说明\n\n这是从「${probe.label}」目录中探查到的已有技能，SkillManager 仅以只读方式展示其 SKILL.md，不会修改或删除它。`,
+        truncated: false,
+        chars: 200,
+        readOnly: true,
+      };
+      return doc as T;
+    }
+    case "check_skill_update": {
+      const input = (args?.input ?? {}) as { slug: string };
+      const p = s.packs.find((x) => x.slug === input.slug);
+      if (!p) throw makeError("NOT_FOUND", `未找到技能：${input.slug}`);
+      const checkedAt = nowString();
+      const existing = s.packUpdates[p.slug];
+      let info: SkillUpdateInfo;
+      if (!isOfficialRepo(p.repo)) {
+        info = {
+          slug: p.slug,
+          status: "not_configured",
+          localVersion: p.version,
+          remoteSha: "",
+          remoteRef: "",
+          checkedAt,
+          message: "该技能没有登记官方来源仓库",
+          officialUrl: p.url,
+        };
+      } else if (existing?.status === "update_available") {
+        info = { ...existing, checkedAt };
+      } else {
+        info = {
+          slug: p.slug,
+          status: "up_to_date",
+          localVersion: p.version,
+          remoteSha: existing?.remoteSha || "1111111111111111111111111111111111111111",
+          remoteRef: "main",
+          checkedAt,
+          message: "本地版本与远端最新提交一致",
+          officialUrl: p.url,
+        };
+      }
+      s.packUpdates[p.slug] = info;
+      return info as T;
+    }
+    case "update_skill": {
+      const input = (args?.input ?? {}) as { slug: string };
+      const p = s.packs.find((x) => x.slug === input.slug);
+      if (!p) throw makeError("NOT_FOUND", `未找到技能：${input.slug}`);
+      const existing = s.packUpdates[p.slug];
+      if (!existing || existing.status !== "update_available") {
+        throw makeError("INVALID_ARGUMENT", "当前没有可用更新，请先检查更新");
+      }
+      const backupPath = `${s.workspace}\\_archive\\pack-backups\\${p.slug}-20261220-100000`;
+      p.version = `${existing.remoteRef || "main"}@${existing.remoteSha.slice(0, 7)}`;
+      s.packUpdates[p.slug] = {
+        slug: p.slug,
+        status: "up_to_date",
+        localVersion: p.version,
+        remoteSha: existing.remoteSha,
+        remoteRef: existing.remoteRef,
+        checkedAt: nowString(),
+        message: `已更新，旧版本备份在 ${backupPath}`,
+        officialUrl: p.url,
+      };
+      const result: SkillUpdateResult = {
+        slug: p.slug,
+        backupPath,
+        subSkills: p.skillCount,
+        message: `已更新 ${p.slug}，旧版本已备份`,
+      };
+      return result as T;
+    }
+    case "scan_skill_updates": {
+      const official = s.packs.filter((p) => isOfficialRepo(p.repo));
+      const availableSlugs = official
+        .filter((p) => s.packUpdates[p.slug]?.status === "update_available")
+        .map((p) => p.slug);
+      for (const p of official) {
+        if (!s.packUpdates[p.slug]) {
+          s.packUpdates[p.slug] = {
+            slug: p.slug,
+            status: "up_to_date",
+            localVersion: p.version,
+            remoteSha: "1111111111111111111111111111111111111111",
+            remoteRef: "main",
+            checkedAt: nowString(),
+            message: "本地版本与远端最新提交一致",
+            officialUrl: p.url,
+          };
+        }
+      }
+      const complete: SkillUpdateCompleteEvent = {
+        checked: official.length,
+        available: availableSlugs.length,
+        failed: 0,
+        availableSlugs,
+      };
+      return { started: true, mockComplete: complete } as T;
+    }
+    case "mock_skill_scan_last": {
+      const official = s.packs.filter((p) => isOfficialRepo(p.repo));
+      const availableSlugs = official
+        .filter((p) => s.packUpdates[p.slug]?.status === "update_available")
+        .map((p) => p.slug);
+      const complete: SkillUpdateCompleteEvent = {
+        checked: official.length,
+        available: availableSlugs.length,
+        failed: 0,
+        availableSlugs,
+      };
+      return complete as T;
+    }
+    case "get_app_update_latest":
+      return (s.appUpdate ?? null) as T;
+    case "check_app_update":
+      return checkAppUpdateMock() as T;
+    case "maybe_auto_update": {
+      if (!s.prefs.autoCheckUpdates || !s.prefs.updateRepo.trim()) {
+        const result: AutoUpdateResult = { skipped: true, info: null };
+        return result as T;
+      }
+      const result: AutoUpdateResult = { skipped: false, info: checkAppUpdateMock() };
+      return result as T;
+    }
+    case "download_app_update": {
+      const input = (args?.input ?? {}) as { assetName: string };
+      if (!s.appUpdate) throw makeError("NOT_FOUND", "请先检查更新");
+      const asset = s.appUpdate.assets.find((a) => a.name === input.assetName);
+      if (!asset) throw makeError("NOT_FOUND", "该安装包不在最近一次 Release 资产列表中");
+      s.appUpdate = {
+        ...s.appUpdate,
+        downloadedPath: `${s.dataDir}\\updates\\${asset.name}`,
+        message: `新版本 v${s.appUpdate.latestVersion} 安装包已下载`,
+      };
+      return s.appUpdate as T;
+    }
+    case "install_app_update": {
+      if (!s.appUpdate?.downloadedPath) throw makeError("INVALID_ARGUMENT", "还没有下载更新安装包");
+      return undefined as T;
     }
     case "open_external":
       return undefined as T;

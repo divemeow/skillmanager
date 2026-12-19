@@ -2,29 +2,42 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
+  AgentProbe,
   AppError,
+  AppUpdateInfo,
+  AutoUpdateResult,
   BatchInput,
   BatchResult,
   Bootstrap,
   ClearResult,
+  InstallInput,
+  InstallResult,
   ListQuery,
   PackDetail,
   PackDetailInput,
   PackListResponse,
+  Prefs,
+  ProbeSkillDocument,
+  ReclassifyResult,
   ScanCompleteEvent,
   ScanErrorEvent,
   ScanProgressEvent,
-  ScanStartedEvent,
   ScanStarted,
+  ScanStartedEvent,
   SkillDocInput,
   SkillDocument,
   SkillListResponse,
+  SkillProfileInput,
+  SkillProfileResult,
+  SkillUpdateCompleteEvent,
+  SkillUpdateInfo,
+  SkillUpdateProgressEvent,
+  SkillUpdateResult,
   StartupMetrics,
   StartupReport,
   SummaryInput,
   SummaryResult,
   ToggleInput,
-  ToggleResult,
   UrlInput,
   WorkspaceInput,
 } from "./types";
@@ -92,7 +105,7 @@ export const api = {
     call<SkillDocument>("get_skill_document", { input } satisfies { input: SkillDocInput }),
 
   setPackEnabled: (input: ToggleInput) =>
-    call<ToggleResult>("set_pack_enabled", { input } satisfies { input: ToggleInput }),
+    call<BatchResult>("set_pack_enabled", { input } satisfies { input: ToggleInput }),
 
   batchSetEnabled: (input: BatchInput) =>
     call<BatchResult>("batch_set_enabled", { input } satisfies { input: BatchInput }),
@@ -111,6 +124,51 @@ export const api = {
 
   updateSummary: (input: SummaryInput) =>
     call<SummaryResult>("update_summary", { input } satisfies { input: SummaryInput }),
+
+  updateSkillProfile: (input: SkillProfileInput) =>
+    call<SkillProfileResult>("update_skill_profile", {
+      input,
+    } satisfies { input: SkillProfileInput }),
+
+  reclassifyAll: () => call<ReclassifyResult>("reclassify_all"),
+
+  updatePrefs: (prefs: Prefs) =>
+    call<Prefs>("update_prefs", { input: prefs } satisfies { input: Prefs }),
+
+  installSkill: (input: InstallInput) =>
+    call<InstallResult>("install_skill", { input } satisfies { input: InstallInput }),
+
+  probeAgents: () => call<AgentProbe[]>("probe_agents"),
+
+  getProbedSkillDocument: (input: { agentId: string; path: string }) =>
+    call<ProbeSkillDocument>("get_probed_skill_document", {
+      input,
+    } satisfies { input: { agentId: string; path: string } }),
+
+  checkSkillUpdate: (slug: string) =>
+    call<SkillUpdateInfo>("check_skill_update", {
+      input: { slug } satisfies { slug: string },
+    }),
+
+  updateSkill: (slug: string) =>
+    call<SkillUpdateResult>("update_skill", {
+      input: { slug } satisfies { slug: string },
+    }),
+
+  scanSkillUpdates: () => call<ScanStarted>("scan_skill_updates"),
+
+  getAppUpdateLatest: () => call<AppUpdateInfo | null>("get_app_update_latest"),
+
+  checkAppUpdate: () => call<AppUpdateInfo>("check_app_update"),
+
+  maybeAutoUpdate: () => call<AutoUpdateResult>("maybe_auto_update"),
+
+  downloadAppUpdate: (assetName: string) =>
+    call<AppUpdateInfo>("download_app_update", {
+      input: { assetName } satisfies { assetName: string },
+    }),
+
+  installAppUpdate: () => call<void>("install_app_update"),
 
   openExternal: (url: string) =>
     call<void>("open_external", { input: { url } satisfies UrlInput }),
@@ -146,6 +204,37 @@ export async function subscribeScanEvents(handlers: ScanEventHandlers): Promise<
   }
   if (handlers.onError) {
     unlisteners.push(await listen<ScanErrorEvent>("scan:error", (e) => handlers.onError?.(e.payload)));
+  }
+  return () => {
+    for (const unlisten of unlisteners) unlisten();
+  };
+}
+
+export interface SkillUpdateEventHandlers {
+  onProgress?: (payload: SkillUpdateProgressEvent) => void;
+  onComplete?: (payload: SkillUpdateCompleteEvent) => void;
+}
+
+export async function subscribeSkillUpdateEvents(
+  handlers: SkillUpdateEventHandlers,
+): Promise<() => void> {
+  if (isMockRuntime() || !isTauriRuntime()) {
+    return () => undefined;
+  }
+  const unlisteners: UnlistenFn[] = [];
+  if (handlers.onProgress) {
+    unlisteners.push(
+      await listen<SkillUpdateProgressEvent>("skill-update:progress", (e) =>
+        handlers.onProgress?.(e.payload),
+      ),
+    );
+  }
+  if (handlers.onComplete) {
+    unlisteners.push(
+      await listen<SkillUpdateCompleteEvent>("skill-update:complete", (e) =>
+        handlers.onComplete?.(e.payload),
+      ),
+    );
   }
   return () => {
     for (const unlisten of unlisteners) unlisten();

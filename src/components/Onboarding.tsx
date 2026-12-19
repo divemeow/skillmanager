@@ -99,8 +99,8 @@ export function Onboarding() {
             <pre className="m-0 overflow-x-auto font-mono text-[11.5px] leading-relaxed text-foreground/85">
 {`<workspace>/
   vault/
-    _packs/<pack-slug>/…/SKILL.md   ← 唯一技能内容来源
-  SkillManager_V*/                  ← 可选：旧版 JSON 元数据（只读导入）`}
+    _packs/<slug>/…/SKILL.md   ← 顶层「技能」目录，内部为「子技能」
+  SkillManager_V*/              ← 可选：旧版 JSON 元数据（只读导入）`}
             </pre>
           </div>
 
@@ -109,7 +109,7 @@ export function Onboarding() {
             <span>
               默认会自动检测 <code className="rounded bg-muted px-1 font-mono text-[11px]">%USERPROFILE%\SkillManager</code>
               ；也可用环境变量 <code className="rounded bg-muted px-1 font-mono text-[11px]">SKILLMANAGER_HOME</code> 指定。
-              首次连接会只读导入旧版中文概述与分类，不会写回旧版文件。
+              首次连接会只读导入旧版中文概述，并按新分类体系自动整理；数据库、设置与 WebView 数据都保存在应用所在目录的 data/ 中，不写入用户目录。
             </span>
           </div>
         </div>

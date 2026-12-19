@@ -3,31 +3,40 @@ import { create } from "zustand";
 import { api } from "@/lib/api";
 import type {
   AgentInfo,
+  AgentProbe,
+  AppUpdateInfo,
+  BatchResult,
   Bootstrap,
   CategoryCount,
   ConfirmRequest,
   DetailTab,
+  DuplicateSkip,
   FilterCounts,
   FilterMode,
+  InstallInput,
   PackDetail,
   PackListItem,
+  Prefs,
   ScanCompleteEvent,
   ScanErrorEvent,
   ScanProgressEvent,
   ScanStartedEvent,
   ScanStatus,
   SkillDocument,
-  SkillListItem,
+  SkillProfileInput,
+  SkillUpdateCompleteEvent,
+  SkillUpdateProgressEvent,
   Stats,
   ThemePref,
   ToastItem,
   ToggleResult,
-  ViewMode,
   WorkspaceState,
 } from "@/lib/types";
 import { errorMessage } from "@/lib/utils";
 
 const bootStart = typeof performance !== "undefined" ? performance.now() : 0;
+
+export const EMPTY_AGENT_IDS: string[] = [];
 
 function readPref(key: string): string | null {
   try {
@@ -45,12 +54,11 @@ function writePref(key: string, value: string) {
   }
 }
 
-export function pendingKey(kind: "toggle" | "batch" | "rescan" | "summary" | "workspace" | "clear", a = "", b = "") {
+export function pendingKey(kind: string, a = "", b = "") {
   return [kind, a, b].filter(Boolean).join(":");
 }
 
-function initialTheme(): ThemePref {
-  const raw = readPref("sm.theme");
+function normalizeTheme(raw: unknown): ThemePref {
   return raw === "light" || raw === "dark" || raw === "system" ? raw : "system";
 }
 
@@ -86,16 +94,50 @@ function omitKey(record: Record<string, boolean>, key: string): Record<string, b
   return next;
 }
 
+function fallbackCopy(text: string) {
+  if (typeof document === "undefined") throw new Error("当前环境不支持剪贴板");
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  const ok = typeof document.execCommand === "function" && document.execCommand("copy");
+  document.body.removeChild(area);
+  if (!ok) throw new Error("当前环境不支持剪贴板");
+}
+
+export interface SkillScanState {
+  running: boolean;
+  done: number;
+  total: number;
+  current: string;
+  available: number;
+  failed: number;
+  last: SkillUpdateCompleteEvent | null;
+}
+
+const EMPTY_SCAN: SkillScanState = {
+  running: false,
+  done: 0,
+  total: 0,
+  current: "",
+  available: 0,
+  failed: 0,
+  last: null,
+};
+
 interface AppStore {
   booted: boolean;
   bootError: string | null;
   version: string;
   workspace: WorkspaceState | null;
+  dataDir: string;
   agents: AgentInfo[];
+  prefs: Prefs | null;
   stats: Stats;
   scan: ScanStatus;
-  agentId: string;
-  view: ViewMode;
   query: string;
   filter: FilterMode;
   category: string | null;
@@ -103,8 +145,6 @@ interface AppStore {
   packs: PackListItem[];
   packTotal: number;
   counts: FilterCounts;
-  skills: SkillListItem[];
-  skillTotal: number;
   listLoading: boolean;
   listError: string | null;
   selectedSlug: string | null;
@@ -123,11 +163,20 @@ interface AppStore {
   confirmPending: boolean;
   theme: ThemePref;
   detailRefreshTick: number;
+  duplicateDialog: DuplicateSkip[] | null;
+  settingsOpen: boolean;
+  importOpen: boolean;
+  editProfileOpen: boolean;
+  probeOpen: boolean;
+  probes: AgentProbe[] | null;
+  probesLoading: boolean;
+  probesError: string | null;
+  skillScan: SkillScanState;
+  appUpdate: AppUpdateInfo | null;
 
   init: () => Promise<void>;
   retryInit: () => Promise<void>;
-  setAgent: (agentId: string) => Promise<void>;
-  setView: (view: ViewMode) => Promise<void>;
+  refreshBootstrap: () => Promise<void>;
   setQuery: (query: string) => void;
   setFilter: (filter: FilterMode) => Promise<void>;
   setCategory: (category: string | null) => Promise<void>;
@@ -136,13 +185,40 @@ interface AppStore {
   setActiveTab: (tab: DetailTab) => Promise<void>;
   selectSkill: (skillId: string) => Promise<void>;
   refreshDetail: () => Promise<void>;
-  togglePack: (slug: string, enabled: boolean, agentIdOverride?: string) => Promise<void>;
+  togglePack: (slug: string, enabled: boolean, agentIdsOverride?: string[]) => Promise<void>;
+  togglePackForAgent: (slug: string, agentId: string, enabled: boolean) => Promise<void>;
+  setSelectedAgentIds: (ids: string[]) => Promise<boolean>;
+  updatePrefs: (patch: Partial<Prefs>) => Promise<boolean>;
+  setTheme: (theme: ThemePref) => void;
   batchSet: (enabled: boolean) => Promise<void>;
-  clearAgent: () => Promise<void>;
+  clearAgent: (agentId: string) => Promise<void>;
   rescan: () => Promise<void>;
   updateSummary: (summary: string) => Promise<boolean>;
+  updateSkillProfile: (input: SkillProfileInput) => Promise<boolean>;
+  reclassifyAll: () => Promise<void>;
+  installSkill: (input: InstallInput) => Promise<boolean>;
+  openSettings: () => Promise<void>;
+  closeSettings: () => void;
+  openImport: () => void;
+  closeImport: () => void;
+  openEditProfile: () => void;
+  closeEditProfile: () => void;
+  openProbe: () => Promise<void>;
+  closeProbe: () => void;
+  loadProbes: () => Promise<void>;
+  closeDuplicateDialog: () => void;
+  scanSkillUpdates: () => Promise<void>;
+  handleSkillUpdateProgress: (event: SkillUpdateProgressEvent) => void;
+  handleSkillUpdateComplete: (event: SkillUpdateCompleteEvent) => Promise<void>;
+  checkSkillUpdate: (slug: string) => Promise<void>;
+  updateSkill: (slug: string) => Promise<void>;
+  checkAppUpdate: () => Promise<void>;
+  maybeAutoUpdate: () => Promise<void>;
+  downloadAppUpdate: (assetName: string) => Promise<void>;
+  installAppUpdate: () => Promise<void>;
   setWorkspace: (path: string) => Promise<boolean>;
   openExternal: (url: string) => void;
+  copyText: (text: string, successTitle?: string) => Promise<boolean>;
   toggleSelection: (slug: string) => void;
   clearSelection: () => void;
   requestConfirm: (request: ConfirmRequest) => void;
@@ -150,12 +226,10 @@ interface AppStore {
   acceptConfirm: () => Promise<void>;
   addToast: (kind: ToastItem["kind"], title: string, message?: string) => void;
   dismissToast: (id: number) => void;
-  setTheme: (theme: ThemePref) => void;
   handleScanStarted: (event: ScanStartedEvent) => void;
   handleScanProgress: (event: ScanProgressEvent) => void;
   handleScanComplete: (event: ScanCompleteEvent) => Promise<void>;
   handleScanError: (event: ScanErrorEvent) => void;
-  refreshBootstrap: () => Promise<void>;
 }
 
 let initPromise: Promise<void> | null = null;
@@ -165,25 +239,34 @@ let docSeq = 0;
 let toastSeq = 0;
 let queryTimer: ReturnType<typeof setTimeout> | null = null;
 
-const EMPTY_STATS: Stats = { packs: 0, skills: 0, mountedCurrent: 0, riskPacks: 0 };
+const EMPTY_STATS: Stats = { skills: 0, subSkills: 0, mountedSelected: 0, riskSkills: 0 };
+
+function currentSelected(state: { prefs: Prefs | null; agents: AgentInfo[] }): string[] {
+  const selected = state.prefs?.selectedAgents ?? [];
+  if (selected.length) return selected;
+  const first = state.agents[0]?.id;
+  return first ? [first] : [];
+}
+
+function agentLabels(agents: AgentInfo[], ids: string[]): string {
+  return ids.map((id) => agents.find((a) => a.id === id)?.label ?? id).join("、");
+}
 
 export const useAppStore = create<AppStore>((set, get) => {
-  const syncMountedCurrent = (agents: AgentInfo[], agentId: string): number =>
-    agents.find((a) => a.id === agentId)?.count ?? 0;
-
-  const applyBootstrap = (boot: Bootstrap, agentId: string, view: ViewMode) => {
+  const applyBootstrap = (boot: Bootstrap) => {
+    const theme = normalizeTheme(boot.prefs.theme);
+    writePref("sm.theme", theme);
+    applyTheme(theme);
     set({
       version: boot.version,
       workspace: boot.workspace,
+      dataDir: boot.dataDir,
       agents: boot.agents,
-      stats: {
-        ...boot.stats,
-        mountedCurrent: syncMountedCurrent(boot.agents, agentId),
-      },
+      prefs: boot.prefs,
+      stats: boot.stats,
       scan: boot.scan,
       categories: boot.categories,
-      agentId,
-      view,
+      theme,
     });
   };
 
@@ -200,16 +283,97 @@ export const useAppStore = create<AppStore>((set, get) => {
     }
   };
 
+  const reloadAfterMutation = async () => {
+    await get().refreshBootstrap();
+    await get().loadListNow({ silent: true });
+    if (get().selectedSlug) await get().refreshDetail();
+  };
+
+  const runToggle = async (slug: string, agentIds: string[], enabled: boolean) => {
+    const state = get();
+    const key = pendingKey("toggle", slug, agentIds.join(","));
+    if (state.pending[key]) return;
+    set((s) => ({ pending: { ...s.pending, [key]: true } }));
+    const packName =
+      state.packs.find((p) => p.slug === slug)?.name ??
+      (state.detail?.pack.slug === slug ? state.detail.pack.name : slug);
+    try {
+      const result: BatchResult = await api.setPackEnabled({
+        packSlug: slug,
+        agentIds,
+        enabled,
+      });
+      const skipped = result.succeeded.flatMap((item) => item.skipped);
+      const failures = result.failed;
+      const active = result.succeeded.filter((item) => (enabled ? item.enabled : !item.enabled));
+      const addedDeps = Array.from(
+        new Set(
+          result.succeeded.flatMap((item) => item.addedPacks).filter((dep) => dep !== slug),
+        ),
+      );
+      if (skipped.length) set({ duplicateDialog: skipped });
+      if (failures.length) {
+        get().addToast(
+          active.length ? "info" : "error",
+          enabled ? "部分目标挂载失败" : "部分目标撤下失败",
+          failures
+            .slice(0, 3)
+            .map(
+              (f) =>
+                `${state.agents.find((a) => a.id === f.agentId)?.label ?? f.agentId}：${f.error.message}`,
+            )
+            .join("；"),
+        );
+      } else if (enabled) {
+        if (active.length) {
+          const labels = agentLabels(state.agents, active.map((item) => item.agentId));
+          const depNames = addedDeps.map(
+            (dep) => state.packs.find((p) => p.slug === dep)?.name ?? dep,
+          );
+          get().addToast(
+            "success",
+            `已挂载 ${packName}`,
+            depNames.length
+              ? `目标：${labels} · 同时启用依赖：${depNames.join("、")}`
+              : `目标：${labels}`,
+          );
+        } else if (!skipped.length) {
+          get().addToast("info", `没有需要挂载的目标：${packName}`);
+        }
+      } else if (active.length) {
+        get().addToast(
+          "info",
+          `已从 ${agentLabels(state.agents, active.map((item) => item.agentId))} 撤下 ${packName}`,
+        );
+      }
+      await reloadAfterMutation();
+    } catch (error) {
+      get().addToast("error", enabled ? "挂载失败" : "撤下失败", errorMessage(error));
+    } finally {
+      set((s) => ({ pending: omitKey(s.pending, key) }));
+    }
+  };
+
   const store: AppStore = {
     booted: false,
     bootError: null,
-    version: "1.0.0",
+    version: "1.1.0",
     workspace: null,
+    dataDir: "",
     agents: [],
+    prefs: null,
     stats: EMPTY_STATS,
-    scan: { state: "idle", mode: null, done: 0, total: 0, current: null, updatedPacks: null, lastScanAt: null, message: null, durationMs: null },
-    agentId: "",
-    view: "packs",
+    scan: {
+      state: "idle",
+      mode: null,
+      done: 0,
+      total: 0,
+      current: null,
+      updatedPacks: null,
+      lastScanAt: null,
+      message: null,
+      durationMs: null,
+    },
     query: "",
     filter: "all",
     category: null,
@@ -217,8 +381,6 @@ export const useAppStore = create<AppStore>((set, get) => {
     packs: [],
     packTotal: 0,
     counts: { all: 0, enabled: 0, risk: 0 },
-    skills: [],
-    skillTotal: 0,
     listLoading: false,
     listError: null,
     selectedSlug: null,
@@ -235,8 +397,18 @@ export const useAppStore = create<AppStore>((set, get) => {
     toasts: [],
     confirm: null,
     confirmPending: false,
-    theme: initialTheme(),
+    theme: normalizeTheme(readPref("sm.theme")),
     detailRefreshTick: 0,
+    duplicateDialog: null,
+    settingsOpen: false,
+    importOpen: false,
+    editProfileOpen: false,
+    probeOpen: false,
+    probes: null,
+    probesLoading: false,
+    probesError: null,
+    skillScan: EMPTY_SCAN,
+    appUpdate: null,
 
     init: async () => {
       if (initPromise) return initPromise;
@@ -244,16 +416,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         const t0 = typeof performance !== "undefined" ? performance.now() : 0;
         try {
           const boot = await api.bootstrap();
-          const storedAgent = readPref("sm.agent");
-          const storedView = readPref("sm.view");
-          const view: ViewMode = storedView === "skills" ? "skills" : "packs";
-          const agentId =
-            (storedAgent && boot.agents.some((a) => a.id === storedAgent) ? storedAgent : null) ??
-            boot.agents.find((a) => a.exists && a.count > 0)?.id ??
-            boot.agents.find((a) => a.exists)?.id ??
-            boot.agents[0]?.id ??
-            "";
-          applyBootstrap(boot, agentId, view);
+          applyBootstrap(boot);
           set({ booted: true, bootError: null });
           if (boot.workspace.configured) {
             await get().loadListNow();
@@ -264,7 +427,8 @@ export const useAppStore = create<AppStore>((set, get) => {
           }
           const bootstrapMs = (typeof performance !== "undefined" ? performance.now() : 0) - t0;
           await nextFrames(2);
-          const firstFrameMs = (typeof performance !== "undefined" ? performance.now() : 0) - bootStart;
+          const firstFrameMs =
+            (typeof performance !== "undefined" ? performance.now() : 0) - bootStart;
           api.reportUiReady({ bootstrapMs, firstFrameMs }).catch(() => undefined);
         } catch (error) {
           set({ booted: true, bootError: errorMessage(error) });
@@ -282,8 +446,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     refreshBootstrap: async () => {
       try {
         const boot = await api.bootstrap();
-        const { agentId, view } = get();
-        applyBootstrap(boot, agentId, view);
+        applyBootstrap(boot);
       } catch {
         // Bootstrap refresh is best-effort; explicit actions surface errors.
       }
@@ -297,59 +460,25 @@ export const useAppStore = create<AppStore>((set, get) => {
 
     loadListNow: async (options) => {
       const seq = ++listSeq;
-      const { view, query, filter, category, agentId } = get();
+      const state = get();
+      const { query, filter, category } = state;
+      const agentIds = currentSelected(state);
       if (!options?.silent) set({ listLoading: true, listError: null });
       try {
-        if (view === "packs") {
-          const res = await api.listPacks({ query, filter, category, agentId });
-          if (seq !== listSeq) return;
-          set({
-            packs: res.items,
-            packTotal: res.total,
-            counts: res.counts,
-            categories: res.categories,
-            listLoading: false,
-            listError: null,
-          });
-        } else {
-          const res = await api.listSkills({ query, filter, category, agentId });
-          if (seq !== listSeq) return;
-          set({
-            skills: res.items,
-            skillTotal: res.total,
-            listLoading: false,
-            listError: null,
-          });
-        }
+        const res = await api.listPacks({ query, filter, category, agentIds });
+        if (seq !== listSeq) return;
+        set({
+          packs: res.items,
+          packTotal: res.total,
+          counts: res.counts,
+          categories: res.categories,
+          listLoading: false,
+          listError: null,
+        });
       } catch (error) {
         if (seq !== listSeq) return;
         set({ listLoading: false, listError: errorMessage(error) });
       }
-    },
-
-    setAgent: async (agentId) => {
-      if (agentId === get().agentId) return;
-      writePref("sm.agent", agentId);
-      set((state) => ({
-        agentId,
-        selection: [],
-        stats: { ...state.stats, mountedCurrent: syncMountedCurrent(state.agents, agentId) },
-        detail: state.detail
-          ? {
-              ...state.detail,
-              agents: state.detail.agents.map((a) => ({ ...a })),
-            }
-          : null,
-      }));
-      await get().loadListNow();
-      await get().refreshDetail();
-    },
-
-    setView: async (view) => {
-      if (view === get().view) return;
-      writePref("sm.view", view);
-      set({ view, selection: [] });
-      await get().loadListNow();
     },
 
     setQuery: (query) => {
@@ -379,16 +508,18 @@ export const useAppStore = create<AppStore>((set, get) => {
         detailLoading: true,
         detailError: null,
         doc: state.selectedSlug === slug ? state.doc : null,
-        selectedSkillId: options?.skillId ?? (state.selectedSlug === slug ? state.selectedSkillId : null),
+        selectedSkillId:
+          options?.skillId ?? (state.selectedSlug === slug ? state.selectedSkillId : null),
         activeTab: options?.tab ?? state.activeTab,
       }));
+      const agentIds = currentSelected(get());
       try {
-        const detail = await api.getPackDetail({ slug, agentId: get().agentId });
+        const detail = await api.getPackDetail({ slug, agentIds });
         if (seq !== detailSeq) return;
         const preferred =
           options?.skillId && detail.skills.some((s) => s.id === options.skillId)
             ? options.skillId
-            : detail.skills[0]?.id ?? null;
+            : (detail.skills[0]?.id ?? null);
         set({
           detail,
           detailLoading: false,
@@ -424,142 +555,142 @@ export const useAppStore = create<AppStore>((set, get) => {
       await loadDoc(skillId);
     },
 
-    togglePack: async (slug, enabled, agentIdOverride) => {
+    togglePack: async (slug, enabled, agentIdsOverride) => {
       const state = get();
-      const agentId = agentIdOverride ?? state.agentId;
-      const key = pendingKey("toggle", slug, agentId);
-      if (state.pending[key]) return;
+      const agentIds = agentIdsOverride?.length ? agentIdsOverride : currentSelected(state);
+      if (!agentIds.length) {
+        get().addToast("info", "请先选择至少一个挂载目标");
+        return;
+      }
+      await runToggle(slug, agentIds, enabled);
+    },
+
+    togglePackForAgent: async (slug, agentId, enabled) => {
+      await runToggle(slug, [agentId], enabled);
+    },
+
+    setSelectedAgentIds: async (ids) => {
+      const state = get();
+      if (!state.prefs) return false;
+      const visible = new Set(state.prefs.visibleAgents);
+      const selected = state.prefs.selectedAgents;
+      const known = new Set(state.agents.map((a) => a.id));
+      const nextSelected: string[] = [];
+      for (const id of ids) {
+        if (visible.has(id) && known.has(id) && !nextSelected.includes(id)) nextSelected.push(id);
+      }
+      if (nextSelected.length === 0) {
+        get().addToast("info", "至少保留一个挂载目标", "可在设置中调整显示的目标。");
+        return false;
+      }
+      const same =
+        nextSelected.length === selected.length &&
+        nextSelected.every((id, index) => selected[index] === id);
+      if (same) return true;
+      set({ selection: [] });
+      return get().updatePrefs({ selectedAgents: nextSelected });
+    },
+
+    updatePrefs: async (patch) => {
+      const state = get();
+      if (!state.prefs) return false;
+      const key = pendingKey("prefs");
+      if (state.pending[key]) return false;
+      if (patch.theme) {
+        const theme = normalizeTheme(patch.theme);
+        writePref("sm.theme", theme);
+        applyTheme(theme);
+        set({ theme });
+      }
+      const before = state.prefs;
       set((s) => ({ pending: { ...s.pending, [key]: true } }));
       try {
-        const result: ToggleResult = await api.setPackEnabled({ packSlug: slug, agentId, enabled });
-        const current = get();
-        const added = new Set(result.addedPacks);
-        const affected = enabled ? added : new Set([slug]);
-        let agents = current.agents;
-        const packs = current.packs.map((pack) => {
-          if (!affected.has(pack.slug)) return pack;
-          const had = pack.mountedAgents.includes(agentId);
-          if (enabled) {
-            if (!had) {
-              agents = agents.map((a) => (a.id === agentId ? { ...a, count: a.count + 1 } : a));
-            }
-            return {
-              ...pack,
-              enabled: agentId === current.agentId ? true : pack.enabled,
-              mountedAgents: had ? pack.mountedAgents : [...pack.mountedAgents, agentId],
-            };
-          }
-          if (had) {
-            agents = agents.map((a) =>
-              a.id === agentId ? { ...a, count: Math.max(0, a.count - 1) } : a,
-            );
-          }
-          return {
-            ...pack,
-            enabled: agentId === current.agentId ? false : pack.enabled,
-            mountedAgents: pack.mountedAgents.filter((id) => id !== agentId),
-          };
-        });
-        const skills =
-          agentId === current.agentId
-            ? current.skills.map((skill) =>
-                affected.has(skill.packSlug) ? { ...skill, enabled } : skill,
-              )
-            : current.skills;
-        let detail = current.detail;
-        if (detail) {
-          const isSelectedPack = detail.pack.slug === slug;
-          detail = {
-            ...detail,
-            agents: isSelectedPack
-              ? detail.agents.map((a) => (a.id === agentId ? { ...a, enabled } : a))
-              : detail.agents,
-            dependencies: detail.dependencies.map((dep) =>
-              added.has(dep.slug)
-                ? { ...dep, enabled: true }
-                : !enabled && dep.slug === slug
-                  ? { ...dep, enabled: false }
-                  : dep,
-            ),
-          };
-        }
+        const saved = await api.updatePrefs({ ...before, ...patch });
+        const theme = normalizeTheme(saved.theme);
+        writePref("sm.theme", theme);
+        applyTheme(theme);
+        const selectedChanged =
+          JSON.stringify(saved.selectedAgents) !== JSON.stringify(before.selectedAgents);
         set({
-          pending: omitKey(current.pending, key),
-          packs,
-          skills,
-          agents,
-          detail,
-          stats: { ...current.stats, mountedCurrent: syncMountedCurrent(agents, current.agentId) },
+          prefs: saved,
+          theme,
+          pending: omitKey(get().pending, key),
         });
-        const agentLabel = current.agents.find((a) => a.id === agentId)?.label ?? agentId;
-        const packName =
-          current.packs.find((p) => p.slug === slug)?.name ??
-          (current.detail?.pack.slug === slug ? current.detail.pack.name : slug);
-        if (enabled) {
-          const depNames = result.addedPacks
-            .filter((dep) => dep !== slug)
-            .map((dep) => current.packs.find((p) => p.slug === dep)?.name ?? dep);
-          get().addToast(
-            "success",
-            `已挂载 ${packName}`,
-            depNames.length ? `同时启用依赖：${depNames.join("、")}` : `目标智能体：${agentLabel}`,
-          );
-        } else {
-          get().addToast("info", `已从 ${agentLabel} 撤下 ${packName}`);
+        await get().refreshBootstrap();
+        if (selectedChanged) {
+          await get().loadListNow({ silent: true });
+          if (get().selectedSlug) await get().refreshDetail();
         }
-        if (current.filter === "enabled" || current.view === "skills") {
-          void get().loadListNow({ silent: true });
-        }
-        if (agentId !== current.agentId) {
-          void get().refreshDetail();
-        }
+        return true;
       } catch (error) {
         set((s) => ({ pending: omitKey(s.pending, key) }));
-        get().addToast("error", enabled ? "挂载失败" : "撤下失败", errorMessage(error));
+        get().addToast("error", "保存设置失败", errorMessage(error));
+        await get().refreshBootstrap();
+        return false;
       }
+    },
+
+    setTheme: (theme) => {
+      const normalized = normalizeTheme(theme);
+      writePref("sm.theme", normalized);
+      applyTheme(normalized);
+      set({ theme: normalized });
+      if (get().prefs) void get().updatePrefs({ theme: normalized });
     },
 
     batchSet: async (enabled) => {
       const state = get();
       const packs = [...state.selection];
+      const agentIds = currentSelected(state);
       if (!packs.length) return;
       const key = pendingKey("batch");
       if (state.pending[key]) return;
       set((s) => ({ pending: { ...s.pending, [key]: true } }));
       try {
-        const result = await api.batchSetEnabled({ packs, agentId: state.agentId, enabled });
-        if (result.failed.length === 0) {
-          get().addToast(
-            "success",
-            enabled ? `已挂载 ${result.succeeded.length} 个包` : `已撤下 ${result.succeeded.length} 个包`,
-          );
-        } else {
+        const result = await api.batchSetEnabled({ packs, agentIds, enabled });
+        const skipped = result.succeeded.flatMap((item) => item.skipped);
+        const failures = result.failed;
+        const targets = agentLabels(state.agents, agentIds);
+        if (skipped.length) set({ duplicateDialog: skipped });
+        if (failures.length) {
           get().addToast(
             result.succeeded.length ? "info" : "error",
-            `${result.succeeded.length} 个成功，${result.failed.length} 个失败`,
-            result.failed
+            `${result.succeeded.length} 个目标操作成功，${failures.length} 个失败`,
+            failures
               .slice(0, 3)
-              .map((f) => `${f.packSlug}：${f.error.message}`)
+              .map(
+                (f) =>
+                  `${f.packSlug}（${state.agents.find((a) => a.id === f.agentId)?.label ?? f.agentId}）：${f.error.message}`,
+              )
               .join("；"),
           );
+        } else if (enabled) {
+          get().addToast(
+            skipped.length ? "info" : "success",
+            skipped.length
+              ? `已处理 ${packs.length} 个技能（跳过 ${skipped.length} 项重复）`
+              : `已挂载 ${packs.length} 个技能`,
+            `目标：${targets}`,
+          );
+        } else {
+          get().addToast("success", `已撤下 ${packs.length} 个技能`, `目标：${targets}`);
         }
         set((s) => ({ pending: omitKey(s.pending, key), selection: [] }));
-        await get().refreshBootstrap();
-        await get().loadListNow({ silent: true });
-        await get().refreshDetail();
+        await reloadAfterMutation();
       } catch (error) {
         set((s) => ({ pending: omitKey(s.pending, key) }));
         get().addToast("error", "批量操作失败", errorMessage(error));
       }
     },
 
-    clearAgent: async () => {
+    clearAgent: async (agentId) => {
       const state = get();
-      const key = pendingKey("clear", state.agentId);
+      const key = pendingKey("clear", agentId);
       if (state.pending[key]) return;
       set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      const label = state.agents.find((a) => a.id === agentId)?.label ?? agentId;
       try {
-        const result = await api.clearAgent(state.agentId);
+        const result = await api.clearAgent(agentId);
         if (result.failed.length) {
           get().addToast(
             "error",
@@ -567,12 +698,10 @@ export const useAppStore = create<AppStore>((set, get) => {
             result.failed.map((f) => `${f.packSlug}：${f.error.message}`).join("；"),
           );
         } else {
-          get().addToast("success", `已清空当前智能体的 ${result.disabled.length} 个挂载`);
+          get().addToast("success", `已清空 ${label} 的 ${result.disabled.length} 个挂载`);
         }
         set((s) => ({ pending: omitKey(s.pending, key), selection: [] }));
-        await get().refreshBootstrap();
-        await get().loadListNow({ silent: true });
-        await get().refreshDetail();
+        await reloadAfterMutation();
       } catch (error) {
         set((s) => ({ pending: omitKey(s.pending, key) }));
         get().addToast("error", "清空失败", errorMessage(error));
@@ -606,7 +735,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         set({
           pending: omitKey(current.pending, key),
           packs: current.packs.map((p) =>
-            p.slug === saved.slug ? { ...p, summary: saved.summary } : p,
+            p.slug === saved.slug ? { ...p, summary: saved.summary, summarySource: saved.summarySource } : p,
           ),
           detail:
             current.detail && current.detail.pack.slug === saved.slug
@@ -630,18 +759,294 @@ export const useAppStore = create<AppStore>((set, get) => {
       }
     },
 
+    updateSkillProfile: async (input) => {
+      const key = pendingKey("profile", input.slug);
+      if (get().pending[key]) return false;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        await api.updateSkillProfile(input);
+        get().addToast("success", "技能资料已保存", "分类、适用标签与依赖已标记为手动维护，扫描不会覆盖。");
+        set({ editProfileOpen: false });
+        await reloadAfterMutation();
+        return true;
+      } catch (error) {
+        get().addToast("error", "保存资料失败", errorMessage(error));
+        return false;
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    reclassifyAll: async () => {
+      const key = pendingKey("reclassify");
+      if (get().pending[key]) return;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const result = await api.reclassifyAll();
+        get().addToast("success", `已按新规则重新分类 ${result.updated} 个技能`);
+        await reloadAfterMutation();
+      } catch (error) {
+        get().addToast("error", "重新分类失败", errorMessage(error));
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    installSkill: async (input) => {
+      const key = pendingKey("install");
+      if (get().pending[key]) return false;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const result = await api.installSkill(input);
+        get().addToast(
+          "success",
+          `已安装技能 ${result.name}`,
+          `位置 vault/_packs/${result.slug} · 分类：${result.category} · 新技能默认没有中文概述`,
+        );
+        set({
+          importOpen: false,
+          query: "",
+          filter: "all",
+          category: null,
+          selection: [],
+        });
+        await get().refreshBootstrap();
+        await get().loadListNow({ silent: true });
+        await get().selectPack(result.slug);
+        return true;
+      } catch (error) {
+        get().addToast("error", "安装技能失败", errorMessage(error));
+        return false;
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    openSettings: async () => {
+      set({ settingsOpen: true });
+      try {
+        const info = await api.getAppUpdateLatest();
+        if (info) set({ appUpdate: info });
+      } catch {
+        // Cached update info is optional.
+      }
+    },
+    closeSettings: () => set({ settingsOpen: false }),
+    openImport: () => set({ importOpen: true }),
+    closeImport: () => set({ importOpen: false }),
+    openEditProfile: () => set({ editProfileOpen: true }),
+    closeEditProfile: () => set({ editProfileOpen: false }),
+
+    loadProbes: async () => {
+      set({ probesLoading: true, probesError: null });
+      try {
+        const probes = await api.probeAgents();
+        set({ probes, probesLoading: false });
+      } catch (error) {
+        set({ probesLoading: false, probesError: errorMessage(error) });
+      }
+    },
+
+    openProbe: async () => {
+      set({ probeOpen: true });
+      await get().loadProbes();
+    },
+    closeProbe: () => set({ probeOpen: false }),
+    closeDuplicateDialog: () => set({ duplicateDialog: null }),
+
+    scanSkillUpdates: async () => {
+      const key = pendingKey("skillScan");
+      if (get().pending[key]) return;
+      set((s) => ({
+        pending: { ...s.pending, [key]: true },
+        skillScan: {
+          ...s.skillScan,
+          running: true,
+          done: 0,
+          total: 0,
+          current: "",
+          available: 0,
+          failed: 0,
+        },
+      }));
+      try {
+        const started = await api.scanSkillUpdates();
+        const mockComplete = (
+          started as typeof started & { mockComplete?: SkillUpdateCompleteEvent }
+        ).mockComplete;
+        if (mockComplete) {
+          await get().handleSkillUpdateComplete(mockComplete);
+        } else {
+          get().addToast("info", "已开始扫描技能更新", "后台按官方来源仓库探测提交，网络失败不会中断其它技能。");
+          set((s) => ({ pending: omitKey(s.pending, key) }));
+        }
+      } catch (error) {
+        set((s) => ({
+          pending: omitKey(s.pending, key),
+          skillScan: { ...s.skillScan, running: false },
+        }));
+        get().addToast("error", "无法开始技能更新扫描", errorMessage(error));
+      }
+    },
+
+    handleSkillUpdateProgress: (event) => {
+      set((s) => ({
+        skillScan: {
+          ...s.skillScan,
+          running: true,
+          done: event.done,
+          total: event.total,
+          current: event.current,
+          available: event.available,
+          failed: event.failed,
+        },
+      }));
+    },
+
+    handleSkillUpdateComplete: async (event) => {
+      const key = pendingKey("skillScan");
+      set((s) => ({
+        pending: omitKey(s.pending, key),
+        skillScan: {
+          running: false,
+          done: event.checked,
+          total: event.checked,
+          current: "",
+          available: event.available,
+          failed: event.failed,
+          last: event,
+        },
+      }));
+      get().addToast(
+        event.failed > 0 ? "info" : "success",
+        "技能更新扫描完成",
+        `检查 ${event.checked} 个 · 可更新 ${event.available} 个${event.failed ? ` · 网络失败 ${event.failed} 个` : ""}`,
+      );
+      await reloadAfterMutation();
+    },
+
+    checkSkillUpdate: async (slug) => {
+      const key = pendingKey("checkUpdate", slug);
+      if (get().pending[key]) return;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const info = await api.checkSkillUpdate(slug);
+        const state = get();
+        if (state.detail && state.detail.pack.slug === slug) {
+          set({ detail: { ...state.detail, update: info } });
+        }
+        await get().loadListNow({ silent: true });
+        if (info.status === "update_available") {
+          get().addToast("info", `发现技能更新：${info.slug}`, info.message);
+        } else if (info.status === "up_to_date" || info.status === "baseline") {
+          get().addToast("success", "检查完成", info.message);
+        } else if (info.status === "not_configured") {
+          get().addToast("info", "未配置更新源", info.message);
+        } else {
+          get().addToast("error", "检查技能更新失败", info.message);
+        }
+      } catch (error) {
+        get().addToast("error", "检查技能更新失败", errorMessage(error));
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    updateSkill: async (slug) => {
+      const key = pendingKey("updateSkill", slug);
+      if (get().pending[key]) return;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const result = await api.updateSkill(slug);
+        get().addToast("success", `已更新 ${slug}`, `旧版本已备份到 ${result.backupPath}`);
+        await reloadAfterMutation();
+      } catch (error) {
+        get().addToast("error", "更新技能失败", errorMessage(error));
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    checkAppUpdate: async () => {
+      const key = pendingKey("appUpdate");
+      if (get().pending[key]) return;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const info = await api.checkAppUpdate();
+        set({ appUpdate: info });
+        set((s) =>
+          s.prefs
+            ? { prefs: { ...s.prefs, lastUpdateCheckAt: info.checkedAt } }
+            : {},
+        );
+        if (info.status === "update_available") {
+          get().addToast("info", "发现新版本", info.message);
+        } else if (info.status === "up_to_date") {
+          get().addToast("success", "已是最新版本", info.message);
+        } else if (info.status === "not_configured" || info.status === "no_release") {
+          get().addToast("info", info.status === "no_release" ? "尚未发布 Release" : "未配置更新源", info.message);
+        } else {
+          get().addToast("error", "检查更新失败", info.message);
+        }
+      } catch (error) {
+        get().addToast("error", "检查更新失败", errorMessage(error));
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    maybeAutoUpdate: async () => {
+      try {
+        const result = await api.maybeAutoUpdate();
+        if (result.skipped || !result.info) return;
+        const info = result.info;
+        set({ appUpdate: info });
+        set((s) =>
+          s.prefs ? { prefs: { ...s.prefs, lastUpdateCheckAt: info.checkedAt } } : {},
+        );
+        if (info.status === "update_available") {
+          get().addToast("info", "发现新版本", info.message);
+        }
+      } catch {
+        // Automatic checks are silent: offline or rate-limited network never interrupts the UI.
+      }
+    },
+
+    downloadAppUpdate: async (assetName) => {
+      const key = pendingKey("appDownload");
+      if (get().pending[key]) return;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const info = await api.downloadAppUpdate(assetName);
+        set({ appUpdate: info });
+        get().addToast("success", "安装包已下载", info.downloadedPath ?? info.message);
+      } catch (error) {
+        get().addToast("error", "下载更新失败", errorMessage(error));
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    installAppUpdate: async () => {
+      const key = pendingKey("appInstall");
+      if (get().pending[key]) return;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        await api.installAppUpdate();
+        get().addToast("info", "正在退出并安装更新", "安装程序会在本应用退出后运行，并保留 data/ 目录。");
+      } catch (error) {
+        get().addToast("error", "安装更新失败", errorMessage(error));
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
     setWorkspace: async (path) => {
       const key = pendingKey("workspace");
       if (get().pending[key]) return false;
       set((s) => ({ pending: { ...s.pending, [key]: true } }));
       try {
         const boot = await api.setWorkspace(path);
-        const storedAgent = readPref("sm.agent");
-        const agentId =
-          (storedAgent && boot.agents.some((a) => a.id === storedAgent) ? storedAgent : null) ??
-          boot.agents.find((a) => a.exists)?.id ??
-          boot.agents[0]?.id ??
-          "";
         set({
           selectedSlug: null,
           detail: null,
@@ -653,7 +1058,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           filter: "all",
           category: null,
         });
-        applyBootstrap(boot, agentId, get().view);
+        applyBootstrap(boot);
         set((s) => ({ pending: omitKey(s.pending, key) }));
         await get().loadListNow();
         const first =
@@ -673,6 +1078,21 @@ export const useAppStore = create<AppStore>((set, get) => {
       api.openExternal(url).catch((error) => {
         get().addToast("error", "无法打开链接", errorMessage(error));
       });
+    },
+
+    copyText: async (text, successTitle = "已复制到剪贴板") => {
+      try {
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          fallbackCopy(text);
+        }
+        get().addToast("success", successTitle, "内容仅复制到剪贴板，未自动发送给任何外部服务。");
+        return true;
+      } catch (error) {
+        get().addToast("error", "复制失败", errorMessage(error));
+        return false;
+      }
     },
 
     toggleSelection: (slug) => {
@@ -712,12 +1132,6 @@ export const useAppStore = create<AppStore>((set, get) => {
 
     dismissToast: (id) =>
       set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
-
-    setTheme: (theme) => {
-      writePref("sm.theme", theme);
-      applyTheme(theme);
-      set({ theme });
-    },
 
     handleScanStarted: (event) => {
       set((state) => ({
@@ -767,11 +1181,9 @@ export const useAppStore = create<AppStore>((set, get) => {
       get().addToast(
         "success",
         event.mode === "full" ? "全量扫描完成" : "增量扫描完成",
-        `更新 ${event.updatedPacks} 个包 · 共 ${event.totalSkills} 个技能 · ${event.durationMs} ms`,
+        `更新 ${event.updatedPacks} 个技能 · 共 ${event.totalSkills} 个子技能 · ${event.durationMs} ms`,
       );
-      await get().refreshBootstrap();
-      await get().loadListNow({ silent: true });
-      if (get().selectedSlug) await get().refreshDetail();
+      await reloadAfterMutation();
     },
 
     handleScanError: (event) => {
@@ -784,3 +1196,5 @@ export const useAppStore = create<AppStore>((set, get) => {
 
   return store;
 });
+
+export type { ToggleResult };

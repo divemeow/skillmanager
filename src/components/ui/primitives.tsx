@@ -97,12 +97,16 @@ export const Spinner = ({ className }: { className?: string }) => (
 
 export const Switch = React.forwardRef<
   React.ComponentRef<typeof SwitchPrimitive.Root>,
-  React.ComponentPropsWithoutRef<typeof SwitchPrimitive.Root> & { size?: "sm" | "md" }
->(({ className, size = "md", ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof SwitchPrimitive.Root> & {
+    size?: "sm" | "md";
+    partial?: boolean;
+  }
+>(({ className, size = "md", partial = false, ...props }, ref) => (
   <SwitchPrimitive.Root
     ref={ref}
+    data-partial={partial ? "true" : undefined}
     className={cn(
-      "peer inline-flex shrink-0 cursor-pointer items-center rounded-full border border-transparent p-0.5 shadow-inner outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-primary data-[state=unchecked]:bg-input/80",
+      "peer inline-flex shrink-0 cursor-pointer items-center rounded-full border border-transparent p-0.5 shadow-inner outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-primary data-[state=unchecked]:bg-input/80 data-[partial=true]:bg-warning/75",
       size === "sm" ? "h-4.5 w-8" : "h-5 w-9",
       className,
     )}

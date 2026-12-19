@@ -65,16 +65,27 @@ fn number(value: Option<&Value>) -> f64 {
 }
 
 fn find_legacy_dir(workspace_root: &Path) -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = std::fs::read_dir(workspace_root)
-        .ok()?
-        .flatten()
-        .filter(|entry| entry.path().is_dir())
-        .filter(|entry| {
+    let mut search_dirs = vec![workspace_root.to_path_buf()];
+    let archived = workspace_root.join("_archive").join("legacy-v0.1.8");
+    if archived.is_dir() {
+        search_dirs.push(archived);
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for dir in search_dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
-            name.starts_with("SkillManager_V") && entry.path().join("catalog.json").is_file()
-        })
-        .map(|entry| entry.path())
-        .collect();
+            if path.is_dir()
+                && name.starts_with("SkillManager_V")
+                && path.join("catalog.json").is_file()
+            {
+                candidates.push(path);
+            }
+        }
+    }
     candidates.sort();
     candidates.pop()
 }

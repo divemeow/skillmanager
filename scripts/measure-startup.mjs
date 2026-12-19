@@ -33,7 +33,12 @@ function runOnce(traceFile, waitAfterReadyMs = 0) {
     } catch {
       // ignore
     }
-    const env = { ...process.env, SKILLMANAGER_TRACE_FILE: traceFile };
+    const env = {
+      ...process.env,
+      SKILLMANAGER_TRACE_FILE: traceFile,
+      // Measurement never consumes/removes the developer's old %APPDATA% database.
+      SKILLMANAGER_DISABLE_LEGACY_MIGRATION: process.env.SKILLMANAGER_DISABLE_LEGACY_MIGRATION ?? "1",
+    };
     if (dataDir) env.SKILLMANAGER_DATA_DIR = path.resolve(process.cwd(), dataDir);
     const launch = performance.now();
     const child = spawn(exe, [], { env, stdio: "ignore", windowsHide: false });

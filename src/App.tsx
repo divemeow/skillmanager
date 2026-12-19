@@ -1,17 +1,24 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 
-import { subscribeScanEvents } from "@/lib/api";
+import { subscribeScanEvents, subscribeSkillUpdateEvents } from "@/lib/api";
 import { useAppStore } from "@/store/useAppStore";
 
 import { BrandMark } from "./components/BrandMark";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { DetailPane } from "./components/DetailPane";
+import { DuplicateSkipDialog } from "./components/DuplicateSkipDialog";
+import { EditProfileDialog } from "./components/EditProfileDialog";
 import { Onboarding } from "./components/Onboarding";
 import { Sidebar } from "./components/Sidebar";
+import { TargetBar } from "./components/TargetBar";
 import { TitleBar } from "./components/TitleBar";
 import { Toaster } from "./components/Toaster";
 import { Button, Skeleton } from "./components/ui/primitives";
+
+const SettingsDialog = lazy(() => import("./components/SettingsDialog"));
+const ProbePanel = lazy(() => import("./components/ProbePanel"));
+const ImportSkillDialog = lazy(() => import("./components/ImportSkillDialog"));
 
 function BootSplash() {
   return (
@@ -56,7 +63,7 @@ function BootError({ message }: { message: string }) {
           重试
         </Button>
         <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-          如果问题持续，可删除应用数据目录下的 skillmanager.db 后重新启动，索引会自动重建。
+          如果问题持续，可删除安装目录 data/ 下的 skillmanager.db 后重新启动，索引会自动重建；旧数据备份保留在 data/legacy-appdata/。
         </p>
       </div>
     </div>
@@ -70,6 +77,9 @@ export default function App() {
   const selectedSlug = useAppStore((s) => s.selectedSlug);
   const detail = useAppStore((s) => s.detail);
   const detailLoading = useAppStore((s) => s.detailLoading);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
+  const importOpen = useAppStore((s) => s.importOpen);
+  const probeOpen = useAppStore((s) => s.probeOpen);
 
   useEffect(() => {
     const store = useAppStore.getState();
@@ -100,11 +110,32 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    let dispose: (() => void) | undefined;
+    subscribeSkillUpdateEvents({
+      onProgress: (event) => useAppStore.getState().handleSkillUpdateProgress(event),
+      onComplete: (event) => {
+        void useAppStore.getState().handleSkillUpdateComplete(event);
+      },
+    })
+      .then((unlisten) => {
+        if (cancelled) unlisten();
+        else dispose = unlisten;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      dispose?.();
+    };
+  }, []);
+
+  useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const query = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => {
-      if (useAppStore.getState().theme === "system") {
-        useAppStore.getState().setTheme("system");
+      const state = useAppStore.getState();
+      if (state.theme === "system") {
+        state.setTheme("system");
       }
     };
     query.addEventListener?.("change", onChange);
@@ -126,6 +157,15 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  // Automatic app update check: only after the UI is ready and idle for 5 seconds.
+  useEffect(() => {
+    if (!booted || bootError || !workspace?.configured) return;
+    const timer = window.setTimeout(() => {
+      void useAppStore.getState().maybeAutoUpdate();
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [booted, bootError, workspace?.configured]);
+
   const interactive =
     booted &&
     (Boolean(bootError) ||
@@ -146,12 +186,32 @@ export default function App() {
       ) : !workspace?.configured ? (
         <Onboarding />
       ) : (
-        <main className="flex min-h-0 flex-1 overflow-hidden">
-          <Sidebar />
-          <DetailPane />
-        </main>
+        <>
+          <TargetBar />
+          <main className="flex min-h-0 flex-1 overflow-hidden">
+            <Sidebar />
+            <DetailPane />
+          </main>
+        </>
       )}
       <ConfirmDialog />
+      <DuplicateSkipDialog />
+      <EditProfileDialog />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsDialog />
+        </Suspense>
+      )}
+      {importOpen && (
+        <Suspense fallback={null}>
+          <ImportSkillDialog />
+        </Suspense>
+      )}
+      {probeOpen && (
+        <Suspense fallback={null}>
+          <ProbePanel />
+        </Suspense>
+      )}
       <Toaster />
     </div>
   );

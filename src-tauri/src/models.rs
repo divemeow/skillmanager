@@ -22,13 +22,56 @@ pub struct AgentInfo {
     pub count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prefs {
+    pub visible_agents: Vec<String>,
+    pub selected_agents: Vec<String>,
+    pub theme: String,
+    pub auto_check_updates: bool,
+    pub auto_check_interval_days: u32,
+    pub auto_update_download: bool,
+    pub update_repo: String,
+    #[serde(default)]
+    pub last_update_check_at: Option<String>,
+}
+
+impl Prefs {
+    pub fn default_for(agents: &[crate::agents::AgentDef]) -> Self {
+        let existing: Vec<String> = agents
+            .iter()
+            .filter(|a| a.path_buf().is_dir())
+            .map(|a| a.id.clone())
+            .collect();
+        let visible = if existing.is_empty() {
+            agents.iter().map(|a| a.id.clone()).collect::<Vec<_>>()
+        } else {
+            existing
+        };
+        let selected = visible.first().cloned().into_iter().collect::<Vec<_>>();
+        Self {
+            visible_agents: visible,
+            selected_agents: selected,
+            theme: "system".to_string(),
+            auto_check_updates: false,
+            auto_check_interval_days: 3,
+            auto_update_download: false,
+            update_repo: option_env!("SKILLMANAGER_UPDATE_REPO")
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            last_update_check_at: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Stats {
-    pub packs: usize,
     pub skills: usize,
-    pub mounted_current: usize,
-    pub risk_packs: usize,
+    pub sub_skills: usize,
+    pub mounted_selected: usize,
+    pub risk_skills: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,7 +116,9 @@ impl Default for ScanStatus {
 pub struct Bootstrap {
     pub version: String,
     pub workspace: WorkspaceState,
+    pub data_dir: String,
     pub agents: Vec<AgentInfo>,
+    pub prefs: Prefs,
     pub stats: Stats,
     pub categories: Vec<CategoryCount>,
     pub scan: ScanStatus,
@@ -89,7 +134,7 @@ pub struct ListQuery {
     #[serde(default)]
     pub category: Option<String>,
     #[serde(default)]
-    pub agent_id: String,
+    pub agent_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -108,6 +153,7 @@ pub struct PackListItem {
     pub kind: String,
     pub category: String,
     pub summary: String,
+    pub summary_source: String,
     pub skill_count: usize,
     pub version: String,
     pub license: String,
@@ -115,6 +161,9 @@ pub struct PackListItem {
     pub risk_score: i64,
     pub mounted_agents: Vec<String>,
     pub enabled: bool,
+    pub update_available: bool,
+    pub suitable_agents: Vec<String>,
+    pub suitable_models: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,6 +226,10 @@ pub struct PackDetailPack {
     pub risk_level: String,
     pub risk_score: i64,
     pub scanned_at: Option<String>,
+    pub suitable_agents: Vec<String>,
+    pub suitable_models: Vec<String>,
+    pub category_source: String,
+    pub profile_source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,6 +240,7 @@ pub struct PackAgentState {
     pub path: String,
     pub exists: bool,
     pub enabled: bool,
+    pub visible: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,6 +251,7 @@ pub struct DependencyItem {
     pub kind: String,
     pub reason: String,
     pub enabled: bool,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,6 +280,21 @@ pub struct ScriptItem {
     pub executable: bool,
     pub shebang: String,
     pub risk_level: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalDependency {
+    pub kind: String,
+    pub name: String,
+    pub why: String,
+    pub state: String,
+    pub location: String,
+    pub version: String,
+    pub detail: String,
+    pub install_command: String,
+    pub official_url: String,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,6 +333,8 @@ pub struct PackDetail {
     pub finding_total: usize,
     pub findings_truncated: bool,
     pub finding_counts: FindingCounts,
+    pub external_deps: Vec<ExternalDependency>,
+    pub update: Option<SkillUpdateInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -303,18 +375,33 @@ pub struct SkillDocument {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DuplicateSkip {
+    pub agent_id: String,
+    pub name: String,
+    pub slug: String,
+    pub reason: String,
+    pub existing_kind: String,
+    pub existing_path: String,
+    pub existing_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ToggleResult {
     pub pack_slug: String,
     pub agent_id: String,
     pub enabled: bool,
     pub added_packs: Vec<String>,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub skipped: Vec<DuplicateSkip>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchFailure {
     pub pack_slug: String,
+    pub agent_id: String,
     pub error: AppError,
 }
 
@@ -340,6 +427,187 @@ pub struct SummaryResult {
     pub summary: String,
     pub summary_source: String,
     pub summary_updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DependencyInput {
+    pub slug: String,
+    pub kind: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillProfileInput {
+    pub slug: String,
+    pub category: String,
+    #[serde(default)]
+    pub suitable_agents: Vec<String>,
+    #[serde(default)]
+    pub suitable_models: Vec<String>,
+    #[serde(default)]
+    pub dependencies: Vec<DependencyInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillProfileResult {
+    pub slug: String,
+    pub category: String,
+    pub suitable_agents: Vec<String>,
+    pub suitable_models: Vec<String>,
+    pub dependencies: Vec<DependencyItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallInput {
+    pub kind: String,
+    pub path: String,
+    #[serde(default)]
+    pub slug: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallResult {
+    pub slug: String,
+    pub name: String,
+    pub sub_skills: usize,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbedSkill {
+    pub key: String,
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub skill_md_path: String,
+    pub description: String,
+    pub version: String,
+    pub pack_slug: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentProbe {
+    pub agent_id: String,
+    pub label: String,
+    pub path: String,
+    pub exists: bool,
+    pub skills: Vec<ProbedSkill>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeSkillDocument {
+    pub agent_id: String,
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub skill_md_path: String,
+    pub frontmatter: Frontmatter,
+    pub headings: Vec<Heading>,
+    pub body: String,
+    pub truncated: bool,
+    pub chars: usize,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillUpdateInfo {
+    pub slug: String,
+    pub status: String,
+    pub local_version: String,
+    pub remote_sha: String,
+    pub remote_ref: String,
+    pub checked_at: String,
+    pub message: String,
+    pub official_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillUpdateResult {
+    pub slug: String,
+    pub backup_path: String,
+    pub sub_skills: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillUpdateProgressEvent {
+    pub done: usize,
+    pub total: usize,
+    pub current: String,
+    pub available: usize,
+    pub failed: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillUpdateCompleteEvent {
+    pub checked: usize,
+    pub available: usize,
+    pub failed: usize,
+    pub available_slugs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateAsset {
+    pub name: String,
+    pub url: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    pub status: String,
+    pub current_version: String,
+    pub latest_version: String,
+    pub release_url: String,
+    pub notes: String,
+    pub published_at: String,
+    pub assets: Vec<AppUpdateAsset>,
+    pub checked_at: String,
+    pub message: String,
+    #[serde(default)]
+    pub downloaded_path: Option<String>,
+}
+
+impl AppUpdateInfo {
+    pub fn error(current_version: &str, message: impl Into<String>) -> Self {
+        Self {
+            status: "error".into(),
+            current_version: current_version.into(),
+            latest_version: String::new(),
+            release_url: String::new(),
+            notes: String::new(),
+            published_at: String::new(),
+            assets: Vec::new(),
+            checked_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            message: message.into(),
+            downloaded_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoUpdateResult {
+    pub skipped: bool,
+    pub info: Option<AppUpdateInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -392,4 +660,10 @@ pub struct ScanCompleteEvent {
 #[serde(rename_all = "camelCase")]
 pub struct ScanErrorEvent {
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReclassifyResult {
+    pub updated: usize,
 }

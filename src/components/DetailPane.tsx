@@ -6,9 +6,10 @@ import {
   MousePointerClick,
   RefreshCw,
   ShieldAlert,
+  Sparkles,
 } from "lucide-react";
 
-import { pendingKey, useAppStore } from "@/store/useAppStore";
+import { EMPTY_AGENT_IDS, pendingKey, useAppStore } from "@/store/useAppStore";
 import type { DetailTab } from "@/lib/types";
 import { cn, formatNumber } from "@/lib/utils";
 
@@ -40,7 +41,7 @@ function PanelFallback({ label }: { label: string }) {
 
 function DetailSkeleton() {
   return (
-    <div className="flex h-full flex-col" role="status" aria-label="正在加载技能包详情">
+    <div className="flex h-full flex-col" role="status" aria-label="正在加载技能详情">
       <div className="border-b border-border/70 px-6 pb-4 pt-5">
         <Skeleton className="h-3 w-32" />
         <div className="mt-3 flex items-center gap-3">
@@ -84,9 +85,9 @@ function EmptyDetail() {
         <div className="mx-auto grid size-14 place-items-center rounded-2xl border border-border bg-card text-primary shadow-sm">
           <MousePointerClick className="size-6" aria-hidden="true" />
         </div>
-        <h2 className="mt-4 text-[17px] font-semibold tracking-tight">选择一个技能包开始</h2>
+        <h2 className="mt-4 text-[17px] font-semibold tracking-tight">选择一个技能开始</h2>
         <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">
-          从左侧列表选择技能包，查看中文概述、结构化 SKILL.md、暴露脚本与启发式安全审计；开关会直接挂载到当前智能体。
+          从左侧列表选择顶层技能，查看中文概述、子技能文档、运行环境依赖与启发式安全审计；开关会把整个技能目录挂载到顶栏所选的全部目标。
         </p>
       </div>
     </div>
@@ -95,7 +96,7 @@ function EmptyDetail() {
 
 export function DetailPane() {
   const agents = useAppStore((s) => s.agents);
-  const agentId = useAppStore((s) => s.agentId);
+  const selectedAgents = useAppStore((s) => s.prefs?.selectedAgents ?? EMPTY_AGENT_IDS);
   const selectedSlug = useAppStore((s) => s.selectedSlug);
   const detail = useAppStore((s) => s.detail);
   const detailLoading = useAppStore((s) => s.detailLoading);
@@ -106,7 +107,6 @@ export function DetailPane() {
   const selectPack = useAppStore((s) => s.selectPack);
   const togglePack = useAppStore((s) => s.togglePack);
 
-  const currentAgent = agents.find((a) => a.id === agentId) ?? agents[0];
   const pack = detail?.pack;
 
   if (!selectedSlug) return <EmptyDetail />;
@@ -128,10 +128,23 @@ export function DetailPane() {
   }
   if (!detail || !pack) return <EmptyDetail />;
 
-  const currentState = detail.agents.find((a) => a.id === agentId);
-  const toggleBusy = Boolean(pending[pendingKey("toggle", pack.slug, agentId)]);
+  const selectedStates = selectedAgents
+    .map((id) => detail.agents.find((a) => a.id === id))
+    .filter((a): a is NonNullable<typeof a> => Boolean(a));
+  const mountedCount = selectedStates.filter((a) => a.enabled).length;
+  const allEnabled = selectedStates.length > 0 && mountedCount === selectedStates.length;
+  const partial = mountedCount > 0 && mountedCount < selectedStates.length;
+  const toggleBusy = Boolean(pending[pendingKey("toggle", pack.slug, selectedAgents.join(","))]);
+  const labelFor = (id: string) => agents.find((a) => a.id === id)?.label ?? id;
+  const selectedLabel = selectedAgents.map(labelFor).join("、");
   const findingTotal = detail.findingTotal;
-  const activeSecurity = detail.findingCounts.critical + detail.findingCounts.high + detail.findingCounts.medium + detail.findingCounts.low + detail.findingCounts.info;
+  const activeSecurity =
+    detail.findingCounts.critical +
+    detail.findingCounts.high +
+    detail.findingCounts.medium +
+    detail.findingCounts.low +
+    detail.findingCounts.info;
+  const updateAvailable = detail.update?.status === "update_available";
 
   const handleTabChange = (value: string) => {
     void setActiveTab(value as DetailTab);
@@ -146,7 +159,7 @@ export function DetailPane() {
               {pack.category}
             </span>
             <span className="text-muted-foreground/50">/</span>
-            <span>{pack.kind === "companion" ? "组合技能" : "技能包"}</span>
+            <span>{pack.kind === "companion" ? "组合技能" : "技能"}</span>
             <span className="text-muted-foreground/50">/</span>
             <span className="truncate font-mono text-[10.5px]">{pack.slug}</span>
             {detailLoading && (
@@ -163,15 +176,30 @@ export function DetailPane() {
             </h1>
             <RiskBadge level={pack.riskLevel} />
             <Badge className="font-tabular">{formatNumber(pack.skillCount)} 子技能</Badge>
+            {updateAvailable && (
+              <Badge tone="warning" className="gap-1">
+                <Sparkles className="size-3" aria-hidden="true" />
+                可更新
+              </Badge>
+            )}
             {pack.riskScore > 0 && (
               <Badge tone="outline" className="font-tabular">
                 风险分 {pack.riskScore}
               </Badge>
             )}
             <div className="ml-auto flex shrink-0 items-center gap-2.5">
-              <div className="hidden text-right leading-tight sm:block">
-                <div className="text-[11px] text-muted-foreground">挂载到</div>
-                <div className="text-xs font-semibold text-foreground">{currentAgent?.label ?? "—"}</div>
+              <div className="hidden max-w-[240px] text-right leading-tight sm:block">
+                <div className="text-[11px] text-muted-foreground">
+                  挂载到 {selectedStates.length > 1 ? `${selectedStates.length} 个目标` : "目标"}
+                </div>
+                <div className="truncate text-xs font-semibold text-foreground" title={selectedLabel}>
+                  {selectedLabel || "—"}
+                  {partial && (
+                    <span className="ml-1.5 font-tabular text-warning">
+                      部分 {mountedCount}/{selectedStates.length}
+                    </span>
+                  )}
+                </div>
               </div>
               {toggleBusy ? (
                 <div className="grid h-6 w-11 place-items-center">
@@ -179,9 +207,10 @@ export function DetailPane() {
                 </div>
               ) : (
                 <Switch
-                  checked={Boolean(currentState?.enabled)}
-                  onCheckedChange={(checked) => void togglePack(pack.slug, checked, agentId)}
-                  aria-label={`${currentState?.enabled ? "从" : "挂到"} ${currentAgent?.label ?? "当前智能体"} ${currentState?.enabled ? "撤下" : "挂载"} ${pack.name}`}
+                  checked={allEnabled}
+                  partial={partial}
+                  onCheckedChange={(checked) => void togglePack(pack.slug, checked)}
+                  aria-label={`${allEnabled ? "从" : "挂到"} ${selectedLabel || "所选目标"} ${allEnabled ? "撤下" : "挂载"} ${pack.name}`}
                 />
               )}
             </div>
@@ -217,7 +246,7 @@ export function DetailPane() {
               </TabsList>
             </Tabs>
             <span className="hidden text-[11px] text-muted-foreground/80 xl:inline">
-              概览 / 结构化 SKILL.md / 启发式安全审计
+              一个顶层技能 = 挂载目录中的一条目录联接（含全部子技能）
             </span>
           </div>
         </header>

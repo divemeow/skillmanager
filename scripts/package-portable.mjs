@@ -31,15 +31,18 @@ if (hasDynamicLoader) {
 fs.writeFileSync(
   path.join(folder, "README-PORTABLE.txt"),
   [
-    `SkillManager ${version} 便携版（Windows x64）`,
+    `SkillManager ${version} 便携版（Windows x64，散文件目录，非自解压）`,
     "",
     hasDynamicLoader
       ? "1. 保持 skillmanager.exe 与 WebView2Loader.dll 在同一目录。"
       : "1. 本包为静态链接构建，只需 skillmanager.exe。",
-    "2. 双击 skillmanager.exe 启动；不需要任何 .bat、Python 或 Node。",
+    "2. 解压一次后直接双击 skillmanager.exe 启动；每次启动不会再解压任何内容，也不需要 .bat、Python 或 Node。",
     "3. 首次启动自动查找 workspace：环境变量 SKILLMANAGER_HOME → 已保存选择 → 本目录 → %USERPROFILE%\\SkillManager；也可在引导页手动选择包含 vault/_packs 的目录。",
-    "4. 索引数据库位于 %APPDATA%\\io.skillmanager.desktop\\skillmanager.db，可删除后自动重建。",
-    "5. 需要 Windows 10/11 x64 与 WebView2 Runtime（Windows 11 通常已自带）。",
+    "4. 所有生成物（数据库 skillmanager.db、设置、WebView 数据 webview/、更新下载 updates/、旧数据备份 legacy-appdata/）都保存在本目录下的 data\\ 中，不写入用户目录；升级时可直接替换 exe 并保留 data\\。",
+    "5. 首次启动若检测到旧版 %APPDATA%\\io.skillmanager.desktop 数据库，会先复制到 data\\legacy-appdata\\ 再迁移到 data\\，随后移除旧目录。",
+    "6. 运行环境依赖（Python/Node 等）不会随包捆绑：应用优先探测本机已有依赖（含 workspace\\_deps），缺失时在技能详情中给出官方安装指引。",
+    "7. 需要 Windows 10/11 x64 与 WebView2 Runtime（Windows 11 通常已自带）。",
+    "8. 推荐从 GitHub Releases 下载 NSIS 安装包并安装到自定义目录（如 D:\\APP\\SkillManager）；本便携包适合免安装场景。",
     "",
   ].join("\r\n"),
 );

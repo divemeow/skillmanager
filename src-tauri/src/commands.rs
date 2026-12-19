@@ -6,10 +6,11 @@ use crate::db;
 use crate::error::{codes, AppError, AppResult};
 use crate::legacy::import_legacy;
 use crate::models::{
-    BatchResult, Bootstrap, ClearResult, ListQuery, PackDetail, PackListResponse, ScanStarted,
-    SkillDocument, SkillListResponse, StartupMetrics, StartupReport, SummaryResult, ToggleResult,
+    AppUpdateInfo, AutoUpdateResult, BatchResult, Bootstrap, ClearResult, InstallInput,
+    InstallResult, ListQuery, PackDetail, PackListResponse, Prefs, ReclassifyResult, ScanStarted,
+    SkillDocument, SkillListResponse, SkillProfileInput, SkillProfileResult, SkillUpdateInfo,
+    SkillUpdateResult, StartupMetrics, StartupReport, SummaryResult,
 };
-use crate::mounts;
 use crate::state::{report_ui_ready as write_ready, start_scan, AppState, CoreState, ScanMode};
 use crate::watcher;
 
@@ -17,7 +18,8 @@ use crate::watcher;
 #[serde(rename_all = "camelCase")]
 pub struct PackDetailInput {
     pub slug: String,
-    pub agent_id: String,
+    #[serde(default)]
+    pub agent_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -30,7 +32,8 @@ pub struct SkillDocInput {
 #[serde(rename_all = "camelCase")]
 pub struct ToggleInput {
     pub pack_slug: String,
-    pub agent_id: String,
+    #[serde(default)]
+    pub agent_ids: Vec<String>,
     pub enabled: bool,
 }
 
@@ -38,7 +41,8 @@ pub struct ToggleInput {
 #[serde(rename_all = "camelCase")]
 pub struct BatchInput {
     pub packs: Vec<String>,
-    pub agent_id: String,
+    #[serde(default)]
+    pub agent_ids: Vec<String>,
     pub enabled: bool,
 }
 
@@ -67,15 +71,48 @@ pub struct UrlInput {
     pub url: String,
 }
 
-#[tauri::command]
-pub fn bootstrap(state: State<'_, AppState>) -> AppResult<Bootstrap> {
-    let core = state.inner.core.lock();
-    core.build_bootstrap(env!("CARGO_PKG_VERSION"))
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeDocInput {
+    pub agent_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillSlugInput {
+    pub slug: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetInput {
+    pub asset_name: String,
+}
+
+fn resolve_agent_ids(
+    conn: &rusqlite::Connection,
+    agents: &[crate::agents::AgentDef],
+    requested: &[String],
+) -> AppResult<Vec<String>> {
+    if !requested.is_empty() {
+        return Ok(requested.to_vec());
+    }
+    Ok(db::load_prefs(conn, agents)?.selected_agents)
 }
 
 #[tauri::command]
-pub fn list_packs(state: State<'_, AppState>, input: ListQuery) -> AppResult<PackListResponse> {
+pub fn bootstrap(state: State<'_, AppState>) -> AppResult<Bootstrap> {
     let core = state.inner.core.lock();
+    core.build_bootstrap(env!("CARGO_PKG_VERSION"), &state.inner.data_dir)
+}
+
+#[tauri::command]
+pub fn list_packs(state: State<'_, AppState>, mut input: ListQuery) -> AppResult<PackListResponse> {
+    let core = state.inner.core.lock();
+    if input.agent_ids.is_empty() {
+        input.agent_ids = db::load_prefs(&core.db, &core.agents)?.selected_agents;
+    }
     db::list_packs(&core.db, &input, &core.agents)
 }
 
@@ -86,12 +123,25 @@ pub fn list_skills(state: State<'_, AppState>, input: ListQuery) -> AppResult<Sk
 }
 
 #[tauri::command]
-pub fn get_pack_detail(
+pub async fn get_pack_detail(
     state: State<'_, AppState>,
     input: PackDetailInput,
 ) -> AppResult<PackDetail> {
-    let core = state.inner.core.lock();
-    db::get_pack_detail(&core.db, &input.slug, &input.agent_id, &core.agents)
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let core = inner.core.lock();
+        let selected = resolve_agent_ids(&core.db, &core.agents, &input.agent_ids)?;
+        let root = core.workspace.as_ref().map(|ws| ws.root.clone());
+        db::get_pack_detail(
+            &core.db,
+            &input.slug,
+            &selected,
+            &core.agents,
+            root.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("读取技能详情失败：{e}")))?
 }
 
 #[tauri::command]
@@ -104,20 +154,21 @@ pub fn get_skill_document(
 }
 
 #[tauri::command]
-pub fn set_pack_enabled(state: State<'_, AppState>, input: ToggleInput) -> AppResult<ToggleResult> {
+pub fn set_pack_enabled(state: State<'_, AppState>, input: ToggleInput) -> AppResult<BatchResult> {
     let mut core = state.inner.core.lock();
     let Some(ws) = core.workspace.clone() else {
         return Err(AppError::workspace("尚未配置技能库 workspace"));
     };
     let CoreState { db, agents, .. } = &mut *core;
-    mounts::set_pack_enabled(
+    let agent_ids = resolve_agent_ids(db, agents, &input.agent_ids)?;
+    Ok(crate::mounts::toggle_for_agents(
         db,
         agents,
         &ws.packs_dir,
         &input.pack_slug,
-        &input.agent_id,
+        &agent_ids,
         input.enabled,
-    )
+    ))
 }
 
 #[tauri::command]
@@ -127,14 +178,15 @@ pub fn batch_set_enabled(state: State<'_, AppState>, input: BatchInput) -> AppRe
         return Err(AppError::workspace("尚未配置技能库 workspace"));
     };
     let CoreState { db, agents, .. } = &mut *core;
-    mounts::batch_set_enabled(
+    let agent_ids = resolve_agent_ids(db, agents, &input.agent_ids)?;
+    Ok(crate::mounts::batch_set_enabled(
         db,
         agents,
         &ws.packs_dir,
         &input.packs,
-        &input.agent_id,
+        &agent_ids,
         input.enabled,
-    )
+    ))
 }
 
 #[tauri::command]
@@ -144,7 +196,7 @@ pub fn clear_agent(state: State<'_, AppState>, input: ClearInput) -> AppResult<C
         return Err(AppError::workspace("尚未配置技能库 workspace"));
     };
     let CoreState { db, agents, .. } = &mut *core;
-    mounts::clear_agent(db, agents, &ws.packs_dir, &input.agent_id)
+    crate::mounts::clear_agent(db, agents, &ws.packs_dir, &input.agent_id)
 }
 
 #[tauri::command]
@@ -189,12 +241,12 @@ pub fn set_workspace(
         )?;
         db::clear_workspace_data(&mut core.db)?;
         if let Some(imported) = import_legacy(&mut core.db, &workspace.root) {
-            eprintln!("[skillmanager] 已从旧版元数据只读导入 {imported} 个包");
+            eprintln!("[skillmanager] 已从旧版元数据只读导入 {imported} 个技能");
             db::rebuild_fts_all(&core.db)?;
         }
         {
             let CoreState { db, agents, .. } = &mut *core;
-            let mut warnings = mounts::reconcile_mounts(db, agents, &workspace.packs_dir)?;
+            let mut warnings = crate::mounts::reconcile_mounts(db, agents, &workspace.packs_dir)?;
             if !warnings.is_empty() {
                 eprintln!("[skillmanager] {}", warnings.join("；"));
                 warnings.clear();
@@ -228,13 +280,195 @@ pub fn set_workspace(
     }
     let _ = start_scan(app, state.inner.clone(), ScanMode::Incremental);
     let core = state.inner.core.lock();
-    core.build_bootstrap(env!("CARGO_PKG_VERSION"))
+    core.build_bootstrap(env!("CARGO_PKG_VERSION"), &state.inner.data_dir)
 }
 
 #[tauri::command]
 pub fn update_summary(state: State<'_, AppState>, input: SummaryInput) -> AppResult<SummaryResult> {
     let mut core = state.inner.core.lock();
     db::update_summary(&mut core.db, &input.pack_slug, &input.summary)
+}
+
+#[tauri::command]
+pub fn update_skill_profile(
+    state: State<'_, AppState>,
+    input: SkillProfileInput,
+) -> AppResult<SkillProfileResult> {
+    let mut core = state.inner.core.lock();
+    db::update_skill_profile(&mut core.db, &input)
+}
+
+#[tauri::command]
+pub fn reclassify_all(state: State<'_, AppState>) -> AppResult<ReclassifyResult> {
+    let mut core = state.inner.core.lock();
+    let updated = db::reclassify_all(&mut core.db)?;
+    Ok(ReclassifyResult { updated })
+}
+
+#[tauri::command]
+pub fn update_prefs(state: State<'_, AppState>, input: Prefs) -> AppResult<Prefs> {
+    db::validate_update_repo(&input.update_repo)?;
+    let core = state.inner.core.lock();
+    db::save_prefs(&core.db, &input, &core.agents)
+}
+
+#[tauri::command]
+pub async fn install_skill(
+    state: State<'_, AppState>,
+    input: InstallInput,
+) -> AppResult<InstallResult> {
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut core = inner.core.lock();
+        let Some(ws) = core.workspace.clone() else {
+            return Err(AppError::workspace("尚未配置技能库 workspace"));
+        };
+        let CoreState { db, agents, .. } = &mut *core;
+        crate::install::install_skill_from_source(db, &ws, agents, &input)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("安装技能失败：{e}")))?
+}
+
+#[tauri::command]
+pub fn probe_agents(state: State<'_, AppState>) -> AppResult<Vec<crate::models::AgentProbe>> {
+    let core = state.inner.core.lock();
+    let packs = core.workspace.as_ref().map(|ws| ws.packs_dir.clone());
+    Ok(crate::probe::probe_agents(
+        &core.db,
+        &core.agents,
+        packs.as_deref(),
+    ))
+}
+
+#[tauri::command]
+pub fn get_probed_skill_document(
+    state: State<'_, AppState>,
+    input: ProbeDocInput,
+) -> AppResult<crate::models::ProbeSkillDocument> {
+    let agent = {
+        let core = state.inner.core.lock();
+        core.agents
+            .iter()
+            .find(|a| a.id == input.agent_id)
+            .cloned()
+            .ok_or_else(|| AppError::invalid(format!("未知的智能体：{}", input.agent_id)))?
+    };
+    crate::probe::read_probed_document(&agent, &input.path)
+}
+
+#[tauri::command]
+pub async fn check_skill_update(
+    state: State<'_, AppState>,
+    input: SkillSlugInput,
+) -> AppResult<SkillUpdateInfo> {
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (source, stored) = {
+            let core = inner.core.lock();
+            let source = db::get_pack_source(&core.db, &input.slug)?
+                .ok_or_else(|| AppError::not_found(format!("未找到技能：{}", input.slug)))?;
+            let (_, sha) = db::remote_head(&core.db, &input.slug)?;
+            (
+                source,
+                if sha.trim().is_empty() {
+                    None
+                } else {
+                    Some(sha)
+                },
+            )
+        };
+        let info = crate::updates::check_skill_update_remote(&source, stored.as_deref());
+        {
+            let core = inner.core.lock();
+            db::save_pack_update(&core.db, &info)?;
+        }
+        Ok(info)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("检查技能更新失败：{e}")))?
+}
+
+#[tauri::command]
+pub async fn update_skill(
+    state: State<'_, AppState>,
+    input: SkillSlugInput,
+) -> AppResult<SkillUpdateResult> {
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (workspace, source) = {
+            let core = inner.core.lock();
+            let Some(ws) = core.workspace.clone() else {
+                return Err(AppError::workspace("尚未配置技能库 workspace"));
+            };
+            let source = db::get_pack_source(&core.db, &input.slug)?
+                .ok_or_else(|| AppError::not_found(format!("未找到技能：{}", input.slug)))?;
+            (ws, source)
+        };
+        let prepared = crate::updates::prepare_skill_update(&workspace, &source)?;
+        let mut core = inner.core.lock();
+        let CoreState { db, agents, .. } = &mut *core;
+        let result =
+            crate::updates::apply_skill_update(db, &workspace, agents, &input.slug, &prepared);
+        if result.is_err() {
+            prepared.cleanup();
+        }
+        result
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("更新技能失败：{e}")))?
+}
+
+#[tauri::command]
+pub fn scan_skill_updates(app: AppHandle, state: State<'_, AppState>) -> AppResult<ScanStarted> {
+    let started = crate::updates::start_skill_update_scan(app, state.inner.clone())?;
+    if !started {
+        return Err(AppError::new(
+            codes::SCAN_RUNNING,
+            "已有技能更新检查正在进行",
+        ));
+    }
+    Ok(ScanStarted { started: true })
+}
+
+#[tauri::command]
+pub fn get_app_update_latest(state: State<'_, AppState>) -> AppResult<Option<AppUpdateInfo>> {
+    let core = state.inner.core.lock();
+    db::get_app_update_latest(&core.db)
+}
+
+#[tauri::command]
+pub async fn check_app_update(state: State<'_, AppState>) -> AppResult<AppUpdateInfo> {
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::updates::check_app_update_flow(&inner))
+        .await
+        .map_err(|e| AppError::internal(format!("检查更新失败：{e}")))?
+}
+
+#[tauri::command]
+pub async fn maybe_auto_update(state: State<'_, AppState>) -> AppResult<AutoUpdateResult> {
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::updates::maybe_auto_update(&inner))
+        .await
+        .map_err(|e| AppError::internal(format!("自动检查更新失败：{e}")))?
+}
+
+#[tauri::command]
+pub async fn download_app_update(
+    state: State<'_, AppState>,
+    input: AssetInput,
+) -> AppResult<AppUpdateInfo> {
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::updates::download_app_update_asset(&inner, &input.asset_name)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("下载更新失败：{e}")))?
+}
+
+#[tauri::command]
+pub fn install_app_update(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    crate::updates::install_downloaded_app_update(&state.inner, &app)
 }
 
 #[tauri::command]

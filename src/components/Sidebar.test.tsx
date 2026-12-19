@@ -23,12 +23,12 @@ async function bootedStore() {
   return useAppStore;
 }
 
-describe("Sidebar virtualized list", () => {
+describe("Sidebar virtualized top-level skill list", () => {
   beforeEach(() => {
     localStorage.clear();
   });
 
-  it("mounts only a small window of rows for 520 packs", async () => {
+  it("mounts only a small window of rows for 520 skills", async () => {
     const store = await bootedStore();
     expect(store.getState().packs.length).toBeGreaterThanOrEqual(500);
     render(<Sidebar />);
@@ -43,18 +43,18 @@ describe("Sidebar virtualized list", () => {
     const spacer = screen.getByTestId("virtual-list");
     const spacerHeight = Number.parseFloat(spacer.style.height);
     expect(spacerHeight).toBeGreaterThan(500 * 100);
-    expect(screen.getByText("520 个技能包")).toBeInTheDocument();
+    expect(screen.getByText("520 个技能")).toBeInTheDocument();
   });
 
-  it("searches packs through the backend bridge with debounce", async () => {
+  it("searches skills through the backend bridge with debounce", async () => {
     await bootedStore();
     render(<Sidebar />);
-    const input = screen.getByLabelText("搜索技能包或技能");
+    const input = screen.getByLabelText("搜索技能或子技能");
     fireEvent.change(input, { target: { value: "pdf" } });
 
     await waitFor(
       () => {
-        expect(screen.getByText("1 个技能包")).toBeInTheDocument();
+        expect(screen.getByText("1 个技能")).toBeInTheDocument();
       },
       { timeout: 1500 },
     );
@@ -72,13 +72,16 @@ describe("Sidebar virtualized list", () => {
     );
 
     expect(screen.getByText("已选 2 项")).toBeInTheDocument();
-    const agentLabel = store.getState().agents.find((a) => a.id === store.getState().agentId)?.label;
+    const selectedIds = store.getState().prefs?.selectedAgents ?? [];
+    const labels = selectedIds
+      .map((id) => store.getState().agents.find((a) => a.id === id)?.label ?? id)
+      .join("、");
     fireEvent.click(screen.getByRole("button", { name: /^撤下$/ }));
 
-    expect(await screen.findByText(`从 ${agentLabel} 撤下 2 个包？`)).toBeInTheDocument();
+    expect(await screen.findByText(`从 ${labels} 撤下 2 个技能？`)).toBeInTheDocument();
     expect(screen.getByText("已选 2 项")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "撤下 2 个包" }));
+    fireEvent.click(screen.getByRole("button", { name: "撤下 2 个技能" }));
     await waitFor(() => {
       expect(store.getState().selection).toEqual([]);
     });

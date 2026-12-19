@@ -111,7 +111,7 @@ try {
 
   const initial = await page.evaluate(() => ({
     rows: document.querySelectorAll("[data-index]").length,
-    has520: document.body.innerText.includes("520 个技能包"),
+    has520: document.body.innerText.includes("520 个技能"),
     spacerHeight: Number.parseFloat(
       document.querySelector('[data-testid="virtual-list"]')?.style.height ?? "0",
     ),
@@ -183,48 +183,47 @@ try {
     };
   });
 
-  // Skill view: real-size 1300+ row list must also stay virtualized.
-  await page.getByRole("button", { name: "技能", exact: true }).click();
+  // Sub-skill directory tree: a skill with many sub-skills must stay collapsed by default.
+  await page.getByRole("tab", { name: /SKILL\.md/ }).click();
   await page.waitForFunction(
-    () => document.body.innerText.includes("个技能") && !document.body.innerText.includes("520 个技能包"),
+    () => document.body.innerText.includes("子技能目录") && document.body.innerText.includes("安全渲染 · 不执行脚本"),
     null,
     { timeout: 10000 },
   );
   await sleep(350);
-  const skillView = await page.evaluate(() => ({
-    rows: document.querySelectorAll("[data-index]").length,
-    spacerHeight: Number.parseFloat(
-      document.querySelector('[data-testid="virtual-list"]')?.style.height ?? "0",
-    ),
+  const treeView = await page.evaluate(() => ({
+    rows: document.querySelectorAll('[role="treeitem"]').length,
+    collapsedHint: document.body.innerText.includes("按目录层级折叠展示"),
   }));
 
-  const rowsMountedMax = Math.max(initial.rows, bench.maxRows, skillView.rows);
+  const rowsMountedMax = Math.max(initial.rows, bench.maxRows, treeView.rows);
   console.log(
     JSON.stringify({
       event: "ui_bench",
       browser: browserPath,
       initial,
       scroll: bench,
-      skill_view: skillView,
+      tree_view: treeView,
       rows_mounted_max: rowsMountedMax,
       page_errors: pageErrors,
     }),
   );
 
   const failures = [];
-  if (!initial.has520) failures.push("Mock 未加载 520 个包");
+  if (!initial.has520) failures.push("Mock 未加载 520 个技能");
   if (rowsMountedMax > 40) failures.push(`挂载行数 ${rowsMountedMax} > 40`);
   if (bench.avgFps < 55) failures.push(`平均帧率 ${bench.avgFps.toFixed(1)} < 55`);
   if (bench.longTasks > 0) failures.push(`出现 ${bench.longTasks} 次 >100ms 长任务`);
   if (pageErrors.length > 0) failures.push(`页面错误：${pageErrors.join(" | ")}`);
-  if (skillView.rows > 40) failures.push(`技能视图挂载行数 ${skillView.rows} > 40`);
+  if (treeView.rows > 40) failures.push(`子技能树默认折叠挂载行数 ${treeView.rows} > 40`);
+  if (!treeView.collapsedHint) failures.push("子技能树折叠说明未渲染");
 
   if (failures.length) {
     for (const failure of failures) console.error(`ERROR: ${failure}`);
     exitCode = 1;
   } else {
     console.log(
-      `UI_BENCH_OK rows_mounted_max=${rowsMountedMax} avg_fps=${bench.avgFps.toFixed(1)} p95_frame_ms=${bench.p95FrameMs.toFixed(1)} long_tasks=${bench.longTasks} (${bench.longTaskSource}) skill_rows=${skillView.rows}`,
+      `UI_BENCH_OK rows_mounted_max=${rowsMountedMax} avg_fps=${bench.avgFps.toFixed(1)} p95_frame_ms=${bench.p95FrameMs.toFixed(1)} long_tasks=${bench.longTasks} (${bench.longTaskSource}) tree_rows=${treeView.rows}`,
     );
   }
 } catch (error) {

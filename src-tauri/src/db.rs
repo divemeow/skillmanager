@@ -5,19 +5,20 @@ use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 
 use crate::agents::AgentDef;
+use crate::classify::{self, classify, encode_tag_list, parse_tag_list, sanitize_tags};
 use crate::deps::seed_manual_deps;
 use crate::error::{AppError, AppResult};
 use crate::frontmatter::extract_headings;
 use crate::models::{
     AgentInfo, CategoryCount, DependencyItem, FilterCounts, Finding, FindingCounts, Frontmatter,
-    ListQuery, PackAgentState, PackDetail, PackDetailPack, PackListItem, PackListResponse,
-    ScriptItem, SkillDocument, SkillListItem, SkillListResponse, SkillSummary, Stats,
-    SummaryResult,
+    ListQuery, PackAgentState, PackDetail, PackDetailPack, PackListItem, PackListResponse, Prefs,
+    ScriptItem, SkillDocument, SkillListItem, SkillListResponse, SkillProfileInput,
+    SkillProfileResult, SkillSummary, SkillUpdateInfo, Stats, SummaryResult,
 };
 use crate::paths::{escape_like, quote_fts};
 use crate::scanner::{assign_mounts, ScanOutcome, ScannedPack};
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -31,7 +32,8 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             slug TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             kind TEXT NOT NULL DEFAULT 'skill',
-            category TEXT NOT NULL DEFAULT '未分类',
+            category TEXT NOT NULL DEFAULT '效率方法',
+            category_source TEXT NOT NULL DEFAULT 'auto',
             summary TEXT NOT NULL DEFAULT '',
             summary_source TEXT NOT NULL DEFAULT '',
             summary_updated_at TEXT,
@@ -46,6 +48,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             subpath TEXT NOT NULL DEFAULT '',
             ready TEXT NOT NULL DEFAULT '',
             avail TEXT NOT NULL DEFAULT '',
+            suitable_agents TEXT NOT NULL DEFAULT '[]',
+            suitable_models TEXT NOT NULL DEFAULT '[]',
+            profile_source TEXT NOT NULL DEFAULT 'auto',
             skill_count INTEGER NOT NULL DEFAULT 0,
             file_count INTEGER NOT NULL DEFAULT 0,
             char_count INTEGER NOT NULL DEFAULT 0,
@@ -100,6 +105,7 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             requires_slug TEXT NOT NULL,
             kind TEXT NOT NULL,
             reason TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'legacy',
             PRIMARY KEY (pack_slug, requires_slug, kind)
         );
         CREATE TABLE IF NOT EXISTS mounts (
@@ -107,6 +113,14 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             agent_id TEXT NOT NULL,
             mounted_at TEXT NOT NULL,
             PRIMARY KEY (pack_slug, agent_id)
+        );
+        CREATE TABLE IF NOT EXISTS pack_updates (
+            pack_slug TEXT PRIMARY KEY,
+            remote_ref TEXT NOT NULL DEFAULT '',
+            remote_sha TEXT NOT NULL DEFAULT '',
+            checked_at TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT '',
+            message TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_skills_pack ON skills(pack_slug);
         CREATE INDEX IF NOT EXISTS idx_scripts_pack ON scripts(pack_slug);
@@ -117,9 +131,122 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         CREATE VIRTUAL TABLE IF NOT EXISTS packs_fts USING fts5(
             pack_slug UNINDEXED, name, summary, keywords, content, tokenize='trigram'
         );
-        PRAGMA user_version = 1;
         "#,
-    )
+    )?;
+    // Do not bump user_version here: migrate_schema must still see V1 databases
+    // created by CREATE TABLE IF NOT EXISTS and add the V1.1 columns in place.
+    migrate_schema(conn)
+}
+
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    ddl: &str,
+) -> rusqlite::Result<()> {
+    if !table_has_column(conn, table, column)? {
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {ddl}"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// Upgrades a V1.0.0 index (user_version = 1) in place: adds profile columns,
+/// dependency source and pack_updates, and reclassifies auto categories.
+pub fn migrate_schema(conn: &Connection) -> rusqlite::Result<()> {
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap_or(0);
+    if version >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    add_column_if_missing(
+        conn,
+        "packs",
+        "category_source",
+        "TEXT NOT NULL DEFAULT 'auto'",
+    )?;
+    add_column_if_missing(
+        conn,
+        "packs",
+        "suitable_agents",
+        "TEXT NOT NULL DEFAULT '[]'",
+    )?;
+    add_column_if_missing(
+        conn,
+        "packs",
+        "suitable_models",
+        "TEXT NOT NULL DEFAULT '[]'",
+    )?;
+    add_column_if_missing(
+        conn,
+        "packs",
+        "profile_source",
+        "TEXT NOT NULL DEFAULT 'auto'",
+    )?;
+    add_column_if_missing(
+        conn,
+        "pack_deps",
+        "source",
+        "TEXT NOT NULL DEFAULT 'legacy'",
+    )?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pack_updates (
+            pack_slug TEXT PRIMARY KEY,
+            remote_ref TEXT NOT NULL DEFAULT '',
+            remote_sha TEXT NOT NULL DEFAULT '',
+            checked_at TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT '',
+            message TEXT NOT NULL DEFAULT ''
+        );",
+    )?;
+
+    // Reclassify all existing rows with the new taxonomy; legacy V1.0 did not
+    // track manual overrides, so every row starts as automatic.
+    let rows: Vec<(String, String, String, String)> = {
+        let mut stmt = conn.prepare("SELECT slug, name, summary, description FROM packs")?;
+        let mapped = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        mapped.collect::<Result<Vec<_>, _>>()?
+    };
+    for (slug, name, summary, description) in rows {
+        let category = classify(&slug, &name, &summary, &description);
+        let (agents, models) =
+            classify::analyze_suitability(&slug, &name, &summary, &description, "");
+        conn.execute(
+            "UPDATE packs SET category = ?1, category_source = 'auto',
+                suitable_agents = ?2, suitable_models = ?3, profile_source = 'auto'
+             WHERE slug = ?4",
+            params![
+                category,
+                encode_tag_list(&agents),
+                encode_tag_list(&models),
+                slug
+            ],
+        )?;
+    }
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
 }
 
 pub fn open_database(path: &Path) -> AppResult<Connection> {
@@ -151,6 +278,84 @@ pub fn meta_set(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
         params![key, value],
     )?;
     Ok(())
+}
+
+pub fn validate_update_repo(repo: &str) -> AppResult<()> {
+    let trimmed = repo.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let Some((owner, name)) = trimmed.split_once('/') else {
+        return Err(AppError::invalid("更新源仓库格式应为 owner/repo"));
+    };
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 100
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    if !valid_part(owner) || !valid_part(name) || name.contains('/') {
+        return Err(AppError::invalid("更新源仓库格式应为 owner/repo"));
+    }
+    Ok(())
+}
+
+pub fn load_prefs(conn: &Connection, agents: &[AgentDef]) -> AppResult<Prefs> {
+    let mut prefs = meta_get(conn, "prefs")?
+        .and_then(|raw| serde_json::from_str::<Prefs>(&raw).ok())
+        .unwrap_or_else(|| Prefs::default_for(agents));
+    if let Ok(Some(last)) = meta_get(conn, "last_update_check_at") {
+        prefs.last_update_check_at = Some(last);
+    }
+    Ok(sanitize_prefs(prefs, agents))
+}
+
+pub fn sanitize_prefs(mut prefs: Prefs, agents: &[AgentDef]) -> Prefs {
+    let all_ids: Vec<String> = agents.iter().map(|a| a.id.clone()).collect();
+    let mut visible: Vec<String> = Vec::new();
+    for id in prefs.visible_agents.drain(..) {
+        if all_ids.contains(&id) && !visible.contains(&id) {
+            visible.push(id);
+        }
+    }
+    if visible.is_empty() {
+        visible = Prefs::default_for(agents).visible_agents;
+    }
+    let mut selected: Vec<String> = Vec::new();
+    for id in prefs.selected_agents.drain(..) {
+        if visible.contains(&id) && !selected.contains(&id) {
+            selected.push(id);
+        }
+    }
+    if selected.is_empty() {
+        if let Some(first) = visible.first() {
+            selected.push(first.clone());
+        }
+    }
+    prefs.visible_agents = visible;
+    prefs.selected_agents = selected;
+    if !matches!(prefs.theme.as_str(), "light" | "dark" | "system") {
+        prefs.theme = "system".to_string();
+    }
+    if !matches!(prefs.auto_check_interval_days, 0 | 1 | 3 | 7 | 14 | 30) {
+        prefs.auto_check_interval_days = 3;
+    }
+    prefs.update_repo = prefs.update_repo.trim().to_string();
+    prefs
+}
+
+pub fn save_prefs(conn: &Connection, prefs: &Prefs, agents: &[AgentDef]) -> AppResult<Prefs> {
+    let mut clean = sanitize_prefs(prefs.clone(), agents);
+    let mut stored = clean.clone();
+    stored.last_update_check_at = None;
+    meta_set(conn, "prefs", &serde_json::to_string(&stored)?)?;
+    if let Some(last) = &clean.last_update_check_at {
+        meta_set(conn, "last_update_check_at", last)?;
+    }
+    // derive from DB to keep both sources consistent
+    clean.last_update_check_at = meta_get(conn, "last_update_check_at")?;
+    Ok(clean)
 }
 
 pub fn is_empty(conn: &Connection) -> AppResult<bool> {
@@ -253,7 +458,7 @@ pub fn rebuild_fts_all(conn: &Connection) -> AppResult<()> {
 }
 
 /// Persists a scan outcome: assigns mounts, upserts only updated packs, rebuilds FTS rows,
-/// and prunes deleted packs on full scans (or when `disk_slugs` is provided).
+/// and prunes packs deleted from disk.
 pub fn apply_scan(
     conn: &mut Connection,
     outcome: &ScanOutcome,
@@ -269,13 +474,75 @@ pub fn apply_scan(
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let tx = conn.transaction()?;
     for pack in &packs {
+        let existing: Option<(String, String, String, String, String)> = tx
+            .query_row(
+                "SELECT name, summary, description, category_source, profile_source FROM packs WHERE slug = ?1",
+                params![pack.slug],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let (name, summary, description, category_source, profile_source) =
+            existing.clone().unwrap_or_else(|| {
+                let initial_name = if pack.name.trim().is_empty() {
+                    pack.slug.clone()
+                } else {
+                    pack.name.clone()
+                };
+                (
+                    initial_name,
+                    String::new(),
+                    String::new(),
+                    "auto".to_string(),
+                    "auto".to_string(),
+                )
+            });
+        let _ = (&summary, &description, &category_source, &profile_source);
+        let skill_text = pack
+            .skills
+            .iter()
+            .take(80)
+            .map(|skill| format!("{} {}", skill.name, skill.description))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let body_sample = pack
+            .skills
+            .iter()
+            .take(3)
+            .map(|skill| skill.body.chars().take(1500).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let auto_category = classify(
+            &pack.slug,
+            &name,
+            &summary,
+            &format!("{description} {skill_text}"),
+        );
+        let (auto_agents, auto_models) = classify::analyze_suitability(
+            &pack.slug,
+            &name,
+            &summary,
+            &description,
+            &format!("{skill_text} {body_sample}"),
+        );
         tx.execute(
             "INSERT INTO packs(
-                slug, name, kind, category, summary, skill_count, file_count, char_count,
-                risk_level, risk_score, fingerprint, scanned_at
-             ) VALUES (?1, ?2, ?3, '未分类', '', ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                slug, name, kind, category, category_source, summary, description,
+                suitable_agents, suitable_models, profile_source,
+                skill_count, file_count, char_count, risk_level, risk_score, fingerprint, scanned_at
+             ) VALUES (?1, ?2, ?3, ?4, 'auto', '', ?5, ?6, ?7, 'auto', ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(slug) DO UPDATE SET
                 kind = excluded.kind,
+                category = CASE WHEN packs.category_source = 'manual' THEN packs.category ELSE excluded.category END,
+                suitable_agents = CASE WHEN packs.profile_source = 'manual' THEN packs.suitable_agents ELSE excluded.suitable_agents END,
+                suitable_models = CASE WHEN packs.profile_source = 'manual' THEN packs.suitable_models ELSE excluded.suitable_models END,
                 skill_count = excluded.skill_count,
                 file_count = excluded.file_count,
                 char_count = excluded.char_count,
@@ -285,8 +552,12 @@ pub fn apply_scan(
                 scanned_at = excluded.scanned_at",
             params![
                 pack.slug,
-                pack.name,
+                name,
                 pack.kind,
+                auto_category,
+                description,
+                encode_tag_list(&auto_agents),
+                encode_tag_list(&auto_models),
                 pack.skills.len() as i64,
                 pack.file_count as i64,
                 pack.char_count as i64,
@@ -296,6 +567,8 @@ pub fn apply_scan(
                 now,
             ],
         )?;
+        // Existing pack metadata (summary, name, description, manual profile) is preserved by
+        // the conflict clause above; new packs start with an empty Chinese summary.
         tx.execute(
             "DELETE FROM skills WHERE pack_slug = ?1",
             params![pack.slug],
@@ -391,6 +664,10 @@ pub fn apply_scan(
         for slug in existing {
             if !disk.contains(slug.as_str()) {
                 tx.execute("DELETE FROM packs WHERE slug = ?1", params![slug])?;
+                tx.execute(
+                    "DELETE FROM pack_updates WHERE pack_slug = ?1",
+                    params![slug],
+                )?;
             }
         }
     }
@@ -416,6 +693,7 @@ pub fn clear_workspace_data(conn: &mut Connection) -> AppResult<()> {
     tx.execute("DELETE FROM packs_fts", [])?;
     tx.execute("DELETE FROM pack_deps", [])?;
     tx.execute("DELETE FROM mounts", [])?;
+    tx.execute("DELETE FROM pack_updates", [])?;
     tx.execute("DELETE FROM packs", [])?;
     tx.execute("DELETE FROM meta WHERE key IN ('last_scan_at')", [])?;
     tx.commit()?;
@@ -463,24 +741,30 @@ pub fn agent_infos(conn: &Connection, agents: &[AgentDef]) -> AppResult<Vec<Agen
         .collect())
 }
 
-pub fn stats(conn: &Connection, agent_id: &str) -> AppResult<Stats> {
-    let packs: i64 = conn.query_row("SELECT COUNT(*) FROM packs", [], |row| row.get(0))?;
-    let skills: i64 = conn.query_row("SELECT COUNT(*) FROM skills", [], |row| row.get(0))?;
-    let mounted: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM mounts WHERE agent_id = ?1",
-        params![agent_id],
-        |row| row.get(0),
-    )?;
+fn mounted_on_all(mounted: &[String], selected: &[String]) -> bool {
+    !selected.is_empty() && selected.iter().all(|id| mounted.iter().any(|m| m == id))
+}
+
+pub fn stats(conn: &Connection, agent_ids: &[String]) -> AppResult<Stats> {
+    let skills: i64 = conn.query_row("SELECT COUNT(*) FROM packs", [], |row| row.get(0))?;
+    let sub_skills: i64 = conn.query_row("SELECT COUNT(*) FROM skills", [], |row| row.get(0))?;
     let risk: i64 = conn.query_row(
         "SELECT COUNT(*) FROM packs WHERE risk_level <> 'none'",
         [],
         |row| row.get(0),
     )?;
+    let mounted_map = mounts_map(conn)?;
+    let mut mounted_selected = 0usize;
+    for agents in mounted_map.values() {
+        if mounted_on_all(agents, agent_ids) {
+            mounted_selected += 1;
+        }
+    }
     Ok(Stats {
-        packs: packs.max(0) as usize,
         skills: skills.max(0) as usize,
-        mounted_current: mounted.max(0) as usize,
-        risk_packs: risk.max(0) as usize,
+        sub_skills: sub_skills.max(0) as usize,
+        mounted_selected,
+        risk_skills: risk.max(0) as usize,
     })
 }
 
@@ -499,34 +783,19 @@ pub fn category_counts(conn: &Connection) -> AppResult<Vec<CategoryCount>> {
     Ok(rows)
 }
 
-fn push_query_params(
-    trimmed: &str,
-    use_fts: bool,
-    pack_alias: &str,
-    params: &mut Vec<Value>,
-) -> String {
+fn pack_query_clause(trimmed: &str, use_fts: bool, params: &mut Vec<Value>) -> String {
     if use_fts {
         params.push(Value::Text(quote_fts(trimmed)));
-        format!("{pack_alias}.slug IN (SELECT pack_slug FROM packs_fts WHERE packs_fts MATCH ?)")
+        "p.slug IN (SELECT pack_slug FROM packs_fts WHERE packs_fts MATCH ?)".to_string()
     } else {
         let like = format!("%{}%", escape_like(trimmed));
         for _ in 0..6 {
             params.push(Value::Text(like.clone()));
         }
-        format!(
-            "({alias}.name LIKE ? ESCAPE '\\' OR {alias}.summary LIKE ? ESCAPE '\\' OR {alias}.category LIKE ? ESCAPE '\\' \
-              OR EXISTS (SELECT 1 FROM skills s WHERE s.pack_slug = {alias}.slug AND \
-                (s.name LIKE ? ESCAPE '\\' OR s.description LIKE ? ESCAPE '\\' OR s.rel_dir LIKE ? ESCAPE '\\')))",
-            alias = pack_alias
-        )
-    }
-}
-
-fn filter_condition(filter: &str, _alias: &str, enabled_expr: &str, risk_expr: &str) -> String {
-    match filter {
-        "enabled" => format!(" AND {enabled_expr}"),
-        "risk" => format!(" AND {risk_expr}"),
-        _ => String::new(),
+        "(p.name LIKE ? ESCAPE '\\' OR p.summary LIKE ? ESCAPE '\\' OR p.category LIKE ? ESCAPE '\\' \
+          OR EXISTS (SELECT 1 FROM skills s WHERE s.pack_slug = p.slug AND \
+            (s.name LIKE ? ESCAPE '\\' OR s.description LIKE ? ESCAPE '\\' OR s.rel_dir LIKE ? ESCAPE '\\')))"
+            .to_string()
     }
 }
 
@@ -535,10 +804,13 @@ pub fn list_packs(
     q: &ListQuery,
     agents: &[AgentDef],
 ) -> AppResult<PackListResponse> {
-    let agent_id = if q.agent_id.is_empty() {
-        agents.first().map(|a| a.id.clone()).unwrap_or_default()
+    let selected: Vec<String> = if q.agent_ids.is_empty() {
+        agents
+            .first()
+            .map(|a| vec![a.id.clone()])
+            .unwrap_or_default()
     } else {
-        q.agent_id.clone()
+        q.agent_ids.clone()
     };
     let trimmed = q.query.trim();
     let use_fts = trimmed.chars().count() >= 3;
@@ -564,97 +836,83 @@ pub fn list_packs(
         HashMap::new()
     };
 
-    let mut where_parts: Vec<String> = Vec::new();
-    let mut params: Vec<Value> = vec![Value::Text(agent_id.clone())];
-    if !trimmed.is_empty() {
-        where_parts.push(push_query_params(trimmed, use_fts, "p", &mut params));
-    }
-    if let Some(cat) = &category {
-        where_parts.push("p.category = ?".to_string());
-        params.push(Value::Text(cat.clone()));
-    }
-    let base_where = if where_parts.is_empty() {
+    let mut params: Vec<Value> = Vec::new();
+    let where_sql = if trimmed.is_empty() {
         "1=1".to_string()
     } else {
-        where_parts.join(" AND ")
+        pack_query_clause(trimmed, use_fts, &mut params)
     };
-    let from = "FROM packs p LEFT JOIN mounts m ON m.pack_slug = p.slug AND m.agent_id = ?";
-
-    // Counts ignore the active filter tab but respect query + category.
-    let (all_count, enabled_count, risk_count): (i64, i64, i64) = conn.query_row(
-        &format!(
-            "SELECT COUNT(*),
-                    COALESCE(SUM(CASE WHEN m.pack_slug IS NOT NULL THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN p.risk_level <> 'none' THEN 1 ELSE 0 END), 0)
-             {from} WHERE {base_where}"
-        ),
-        params_from_iter(params.iter()),
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
-
-    // Category facet ignores category selection, respects query + filter.
-    let mut cat_where_parts: Vec<String> = Vec::new();
-    let mut cat_params: Vec<Value> = vec![Value::Text(agent_id.clone())];
-    if !trimmed.is_empty() {
-        cat_where_parts.push(push_query_params(trimmed, use_fts, "p", &mut cat_params));
-    }
-    let cat_filter = filter_condition(
-        filter,
-        "p",
-        "m.pack_slug IS NOT NULL",
-        "p.risk_level <> 'none'",
-    );
-    let cat_base = if cat_where_parts.is_empty() {
-        "1=1".to_string()
-    } else {
-        cat_where_parts.join(" AND ")
-    };
-    let categories: Vec<CategoryCount> = {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT p.category, COUNT(*) AS n {from} WHERE {cat_base}{cat_filter} GROUP BY p.category ORDER BY n DESC, p.category COLLATE NOCASE"
-        ))?;
-        let rows = stmt.query_map(params_from_iter(cat_params.iter()), |row| {
-            Ok(CategoryCount {
-                name: row.get(0)?,
-                count: row.get::<_, i64>(1)?.max(0) as usize,
-            })
-        })?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-
-    let item_filter = filter_condition(
-        filter,
-        "p",
-        "m.pack_slug IS NOT NULL",
-        "p.risk_level <> 'none'",
-    );
-    let item_params = params;
     let sql = format!(
-        "SELECT p.slug, p.name, p.kind, p.category, p.summary, p.skill_count, p.version, p.license,
-                p.risk_level, p.risk_score, (m.pack_slug IS NOT NULL)
-         {from} WHERE {base_where}{item_filter}"
+        "SELECT p.slug, p.name, p.kind, p.category, p.summary, p.summary_source, p.skill_count,
+                p.version, p.license, p.risk_level, p.risk_score, p.suitable_agents, p.suitable_models,
+                COALESCE(u.status, '')
+         FROM packs p LEFT JOIN pack_updates u ON u.pack_slug = p.slug
+         WHERE {where_sql}"
     );
     let mounted = mounts_map(conn)?;
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params_from_iter(item_params.iter()), |row: &Row<'_>| {
+    let rows = stmt.query_map(params_from_iter(params.iter()), |row| {
         let slug: String = row.get(0)?;
-        let agent_list = mounted.get(&slug).cloned().unwrap_or_default();
+        let mounted_agents = mounted.get(&slug).cloned().unwrap_or_default();
+        let enabled = mounted_on_all(&mounted_agents, &selected);
+        let suitable_agents: String = row.get(11)?;
+        let suitable_models: String = row.get(12)?;
+        let update_status: String = row.get(13)?;
         Ok(PackListItem {
             slug,
             name: row.get(1)?,
             kind: row.get(2)?,
             category: row.get(3)?,
             summary: row.get(4)?,
-            skill_count: row.get::<_, i64>(5)?.max(0) as usize,
-            version: row.get(6)?,
-            license: row.get(7)?,
-            risk_level: row.get(8)?,
-            risk_score: row.get(9)?,
-            mounted_agents: agent_list,
-            enabled: row.get::<_, i64>(10)? != 0,
+            summary_source: row.get(5)?,
+            skill_count: row.get::<_, i64>(6)?.max(0) as usize,
+            version: row.get(7)?,
+            license: row.get(8)?,
+            risk_level: row.get(9)?,
+            risk_score: row.get(10)?,
+            mounted_agents,
+            enabled,
+            update_available: update_status == "update_available",
+            suitable_agents: parse_tag_list(&suitable_agents),
+            suitable_models: parse_tag_list(&suitable_models),
         })
     })?;
-    let mut items = rows.collect::<Result<Vec<_>, _>>()?;
+    let all_items = rows.collect::<Result<Vec<_>, _>>()?;
+
+    // Counts & category facets respect the search query but ignore filter/category tabs.
+    let counts = FilterCounts {
+        all: all_items.len(),
+        enabled: all_items.iter().filter(|item| item.enabled).count(),
+        risk: all_items
+            .iter()
+            .filter(|item| item.risk_level != "none")
+            .count(),
+    };
+    let mut facet_counts: HashMap<String, usize> = HashMap::new();
+    for item in &all_items {
+        *facet_counts.entry(item.category.clone()).or_insert(0) += 1;
+    }
+    let mut categories: Vec<CategoryCount> = facet_counts
+        .into_iter()
+        .map(|(name, count)| CategoryCount { name, count })
+        .collect();
+    categories.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+
+    let mut items: Vec<PackListItem> = all_items
+        .into_iter()
+        .filter(|item| {
+            if let Some(cat) = &category {
+                if &item.category != cat {
+                    return false;
+                }
+            }
+            match filter {
+                "enabled" => item.enabled,
+                "risk" => item.risk_level != "none",
+                _ => true,
+            }
+        })
+        .collect();
     if use_fts {
         items.sort_by(|a, b| {
             let ra = fts_ranks.get(&a.slug).copied().unwrap_or(f64::MAX);
@@ -670,11 +928,7 @@ pub fn list_packs(
     Ok(PackListResponse {
         items,
         total,
-        counts: FilterCounts {
-            all: all_count.max(0) as usize,
-            enabled: enabled_count.max(0) as usize,
-            risk: risk_count.max(0) as usize,
-        },
+        counts,
         categories,
     })
 }
@@ -684,10 +938,13 @@ pub fn list_skills(
     q: &ListQuery,
     agents: &[AgentDef],
 ) -> AppResult<SkillListResponse> {
-    let agent_id = if q.agent_id.is_empty() {
-        agents.first().map(|a| a.id.clone()).unwrap_or_default()
+    let selected: Vec<String> = if q.agent_ids.is_empty() {
+        agents
+            .first()
+            .map(|a| vec![a.id.clone()])
+            .unwrap_or_default()
     } else {
-        q.agent_id.clone()
+        q.agent_ids.clone()
     };
     let trimmed = q.query.trim();
     let use_fts = trimmed.chars().count() >= 3;
@@ -701,7 +958,7 @@ pub fn list_skills(
         .map(str::trim)
         .filter(|c| !c.is_empty() && *c != "all");
 
-    let mut params: Vec<Value> = vec![Value::Text(agent_id)];
+    let mut params: Vec<Value> = Vec::new();
     let mut where_parts: Vec<String> = Vec::new();
     if !trimmed.is_empty() {
         if use_fts {
@@ -730,26 +987,24 @@ pub fn list_skills(
     } else {
         where_parts.join(" AND ")
     };
-    let filter_sql = filter_condition(
-        filter,
-        "p",
-        "m.pack_slug IS NOT NULL",
-        "s.risk_level <> 'none'",
-    );
     let sql = format!(
         "SELECT s.id, s.pack_slug, p.name, s.name, s.mount, s.rel_dir, s.description, s.chars,
-                s.files, s.risk_level, p.category, (m.pack_slug IS NOT NULL)
-         FROM skills s
-         JOIN packs p ON p.slug = s.pack_slug
-         LEFT JOIN mounts m ON m.pack_slug = s.pack_slug AND m.agent_id = ?
-         WHERE {base}{filter_sql}
+                s.files, s.risk_level, p.category
+         FROM skills s JOIN packs p ON p.slug = s.pack_slug
+         WHERE {base}
          ORDER BY p.name COLLATE NOCASE, s.rel_dir COLLATE NOCASE"
     );
+    let mounted = mounts_map(conn)?;
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(params.iter()), |row| {
+        let pack_slug: String = row.get(1)?;
+        let enabled = mounted
+            .get(&pack_slug)
+            .map(|agents| mounted_on_all(agents, &selected))
+            .unwrap_or(false);
         Ok(SkillListItem {
             id: row.get(0)?,
-            pack_slug: row.get(1)?,
+            pack_slug,
             pack_name: row.get(2)?,
             name: row.get(3)?,
             mount: row.get(4)?,
@@ -759,15 +1014,21 @@ pub fn list_skills(
             files: row.get::<_, i64>(8)?.max(0) as usize,
             risk_level: row.get(9)?,
             category: row.get(10)?,
-            enabled: row.get::<_, i64>(11)? != 0,
+            enabled,
         })
     })?;
-    let items = rows.collect::<Result<Vec<_>, _>>()?;
+    let items: Vec<SkillListItem> = rows
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|item| match filter {
+            "enabled" => item.enabled,
+            "risk" => item.risk_level != "none",
+            _ => true,
+        })
+        .collect();
     let total = items.len();
     Ok(SkillListResponse { items, total })
 }
-
-const SEVERITY_ORDER_SQL: &str = "CASE risk_level WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 WHEN 'info' THEN 1 ELSE 0 END";
 
 fn row_to_finding(row: &Row<'_>) -> rusqlite::Result<Finding> {
     Ok(Finding {
@@ -784,17 +1045,30 @@ fn row_to_finding(row: &Row<'_>) -> rusqlite::Result<Finding> {
 pub fn get_pack_detail(
     conn: &Connection,
     slug: &str,
-    agent_id: &str,
+    agent_ids: &[String],
     agents: &[AgentDef],
+    workspace_root: Option<&Path>,
 ) -> AppResult<PackDetail> {
+    let selected: Vec<String> = if agent_ids.is_empty() {
+        agents
+            .first()
+            .map(|a| vec![a.id.clone()])
+            .unwrap_or_default()
+    } else {
+        agent_ids.to_vec()
+    };
+    let prefs = load_prefs(conn, agents)?;
     let pack = conn
         .query_row(
             "SELECT slug, name, kind, category, summary, summary_source, summary_updated_at,
                     description, version, license, repo, url, owner, repo_slug, branch, subpath,
-                    ready, avail, skill_count, file_count, char_count, risk_level, risk_score, scanned_at
+                    ready, avail, skill_count, file_count, char_count, risk_level, risk_score, scanned_at,
+                    suitable_agents, suitable_models, category_source, profile_source
              FROM packs WHERE slug = ?1",
             params![slug],
             |row| {
+                let suitable_agents: String = row.get(24)?;
+                let suitable_models: String = row.get(25)?;
                 Ok(PackDetailPack {
                     slug: row.get(0)?,
                     name: row.get(1)?,
@@ -820,13 +1094,18 @@ pub fn get_pack_detail(
                     risk_level: row.get(21)?,
                     risk_score: row.get(22)?,
                     scanned_at: row.get(23)?,
+                    suitable_agents: parse_tag_list(&suitable_agents),
+                    suitable_models: parse_tag_list(&suitable_models),
+                    category_source: row.get(26)?,
+                    profile_source: row.get(27)?,
                 })
             },
         )
         .optional()?
-        .ok_or_else(|| AppError::not_found(format!("未找到技能包：{slug}")))?;
+        .ok_or_else(|| AppError::not_found(format!("未找到技能：{slug}")))?;
 
-    let mounted_for_agent = is_mounted(conn, slug, agent_id)?;
+    let mounted_by_agent = mounts_map(conn)?;
+    let mounted_for_this: Vec<String> = mounted_by_agent.get(slug).cloned().unwrap_or_default();
     let agent_states: Vec<PackAgentState> = agents
         .iter()
         .map(|agent| PackAgentState {
@@ -834,32 +1113,35 @@ pub fn get_pack_detail(
             label: agent.label.clone(),
             path: agent.path.clone(),
             exists: agent.path_buf().is_dir(),
-            enabled: if agent.id == agent_id {
-                mounted_for_agent
-            } else {
-                is_mounted(conn, slug, &agent.id).unwrap_or(false)
-            },
+            enabled: mounted_for_this.iter().any(|id| id == &agent.id),
+            visible: prefs.visible_agents.iter().any(|id| id == &agent.id),
         })
         .collect();
 
     let dependencies: Vec<DependencyItem> = {
         let mut stmt = conn.prepare(
-            "SELECT d.requires_slug, p.name, d.kind, d.reason,
-                    EXISTS(SELECT 1 FROM mounts m WHERE m.pack_slug = d.requires_slug AND m.agent_id = ?1)
+            "SELECT d.requires_slug, p.name, d.kind, d.reason, d.source
              FROM pack_deps d JOIN packs p ON p.slug = d.requires_slug
-             WHERE d.pack_slug = ?2
+             WHERE d.pack_slug = ?1
              ORDER BY CASE d.kind WHEN 'hard' THEN 0 ELSE 1 END, p.name COLLATE NOCASE",
         )?;
-        let rows = stmt.query_map(params![agent_id, slug], |row| {
+        let rows = stmt.query_map(params![slug], |row| {
+            let dep_slug: String = row.get(0)?;
             Ok(DependencyItem {
-                slug: row.get(0)?,
+                slug: dep_slug,
                 name: row.get(1)?,
                 kind: row.get(2)?,
                 reason: row.get(3)?,
-                enabled: row.get::<_, i64>(4)? != 0,
+                source: row.get(4)?,
+                enabled: false,
             })
         })?;
-        rows.collect::<Result<Vec<_>, _>>()?
+        let mut deps = rows.collect::<Result<Vec<_>, _>>()?;
+        for dep in &mut deps {
+            let dep_mounted = mounted_by_agent.get(&dep.slug).cloned().unwrap_or_default();
+            dep.enabled = mounted_on_all(&dep_mounted, &selected);
+        }
+        deps
     };
 
     let skills: Vec<SkillSummary> = {
@@ -891,11 +1173,12 @@ pub fn get_pack_detail(
         |row| row.get(0),
     )?;
     let scripts: Vec<ScriptItem> = {
-        let sql = format!(
-            "SELECT skill_id, rel_path, ext, size, executable, shebang, risk_level
-             FROM scripts WHERE pack_slug = ?1 ORDER BY {SEVERITY_ORDER_SQL} DESC, rel_path COLLATE NOCASE LIMIT 500"
-        );
-        let mut stmt = conn.prepare(&sql)?;
+        let sql = "SELECT skill_id, rel_path, ext, size, executable, shebang, risk_level
+             FROM scripts WHERE pack_slug = ?1
+             ORDER BY CASE risk_level WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 WHEN 'info' THEN 1 ELSE 0 END DESC,
+                      rel_path COLLATE NOCASE
+             LIMIT 500";
+        let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(params![slug], |row| {
             Ok(ScriptItem {
                 skill_id: row.get(0)?,
@@ -947,6 +1230,15 @@ pub fn get_pack_detail(
         rows.collect::<Result<Vec<_>, _>>()?
     };
 
+    let bodies: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT body FROM skills WHERE pack_slug = ?1 ORDER BY rel_dir LIMIT 200")?;
+        let rows = stmt.query_map(params![slug], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let external_deps = crate::runtime_deps::detect_for_pack(slug, &bodies, workspace_root);
+    let update = get_pack_update(conn, slug)?;
+
     Ok(PackDetail {
         pack,
         agents: agent_states,
@@ -959,6 +1251,8 @@ pub fn get_pack_detail(
         findings_truncated: findings_len(finding_total, 200),
         finding_total: finding_total.max(0) as usize,
         finding_counts,
+        external_deps,
+        update,
     })
 }
 
@@ -1018,17 +1312,6 @@ pub fn get_skill_document(conn: &Connection, skill_id: &str) -> AppResult<SkillD
     Ok(SkillDocument { findings, ..doc })
 }
 
-fn is_mounted(conn: &Connection, slug: &str, agent_id: &str) -> AppResult<bool> {
-    let found: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM mounts WHERE pack_slug = ?1 AND agent_id = ?2",
-            params![slug, agent_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(found.is_some())
-}
-
 pub fn update_summary(
     conn: &mut Connection,
     slug: &str,
@@ -1044,7 +1327,7 @@ pub fn update_summary(
         params![trimmed, now, slug],
     )?;
     if updated == 0 {
-        return Err(AppError::not_found(format!("未找到技能包：{slug}")));
+        return Err(AppError::not_found(format!("未找到技能：{slug}")));
     }
     rebuild_fts_pack(conn, slug)?;
     Ok(SummaryResult {
@@ -1053,6 +1336,252 @@ pub fn update_summary(
         summary_source: "manual".to_string(),
         summary_updated_at: now,
     })
+}
+
+pub fn update_skill_profile(
+    conn: &mut Connection,
+    input: &SkillProfileInput,
+) -> AppResult<SkillProfileResult> {
+    let category = input.category.trim();
+    if category.is_empty() || category.chars().count() > 40 {
+        return Err(AppError::invalid("分类名称需为 1–40 个字符"));
+    }
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT slug FROM packs WHERE slug = ?1",
+            params![input.slug],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(AppError::not_found(format!("未找到技能：{}", input.slug)));
+    }
+    let suitable_agents = sanitize_tags(&input.suitable_agents);
+    let suitable_models = sanitize_tags(&input.suitable_models);
+    let mut deps: Vec<(String, String, String)> = Vec::new();
+    for dep in &input.dependencies {
+        let dep_slug = dep.slug.trim();
+        if dep_slug.is_empty() || dep_slug == input.slug {
+            return Err(AppError::invalid("依赖目标不能为空或指向自身"));
+        }
+        if !matches!(dep.kind.as_str(), "hard" | "soft") {
+            return Err(AppError::invalid("依赖类型只能是 hard 或 soft"));
+        }
+        let target_exists: Option<String> = conn
+            .query_row(
+                "SELECT slug FROM packs WHERE slug = ?1",
+                params![dep_slug],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if target_exists.is_none() {
+            return Err(AppError::invalid(format!("依赖目标技能不存在：{dep_slug}")));
+        }
+        if deps.iter().any(|(s, k, _)| s == dep_slug && k == &dep.kind) {
+            continue;
+        }
+        deps.push((
+            dep_slug.to_string(),
+            dep.kind.clone(),
+            dep.reason.trim().chars().take(200).collect(),
+        ));
+    }
+    let tx = conn.transaction()?;
+    tx.execute(
+        "UPDATE packs SET category = ?1, category_source = 'manual',
+            suitable_agents = ?2, suitable_models = ?3, profile_source = 'manual'
+         WHERE slug = ?4",
+        params![
+            category,
+            encode_tag_list(&suitable_agents),
+            encode_tag_list(&suitable_models),
+            input.slug
+        ],
+    )?;
+    tx.execute(
+        "DELETE FROM pack_deps WHERE pack_slug = ?1",
+        params![input.slug],
+    )?;
+    for (dep_slug, kind, reason) in &deps {
+        tx.execute(
+            "INSERT OR IGNORE INTO pack_deps(pack_slug, requires_slug, kind, reason, source)
+             VALUES (?1, ?2, ?3, ?4, 'manual')",
+            params![input.slug, dep_slug, kind, reason],
+        )?;
+    }
+    tx.commit()?;
+    rebuild_fts_pack(conn, &input.slug)?;
+
+    let mut stmt = conn.prepare(
+        "SELECT d.requires_slug, p.name, d.kind, d.reason, d.source
+         FROM pack_deps d JOIN packs p ON p.slug = d.requires_slug
+         WHERE d.pack_slug = ?1 ORDER BY CASE d.kind WHEN 'hard' THEN 0 ELSE 1 END, p.name",
+    )?;
+    let dependencies = stmt
+        .query_map(params![input.slug], |row| {
+            Ok(DependencyItem {
+                slug: row.get(0)?,
+                name: row.get(1)?,
+                kind: row.get(2)?,
+                reason: row.get(3)?,
+                source: row.get(4)?,
+                enabled: false,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(SkillProfileResult {
+        slug: input.slug.clone(),
+        category: category.to_string(),
+        suitable_agents,
+        suitable_models,
+        dependencies,
+    })
+}
+
+pub fn reclassify_all(conn: &mut Connection) -> AppResult<usize> {
+    let rows: Vec<(String, String, String, String)> = {
+        let mut stmt = conn.prepare("SELECT slug, name, summary, description FROM packs")?;
+        let mapped = stmt.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        mapped.collect::<Result<Vec<_>, _>>()?
+    };
+    let tx = conn.transaction()?;
+    for (slug, name, summary, description) in &rows {
+        let category = classify(slug, name, summary, description);
+        tx.execute(
+            "UPDATE packs SET category = ?1, category_source = 'auto' WHERE slug = ?2",
+            params![category, slug],
+        )?;
+    }
+    tx.commit()?;
+    rebuild_fts_all(conn)?;
+    Ok(rows.len())
+}
+
+#[derive(Debug, Clone)]
+pub struct PackSource {
+    pub slug: String,
+    pub name: String,
+    pub owner: String,
+    pub repo_slug: String,
+    pub branch: String,
+    pub subpath: String,
+    pub url: String,
+    pub version: String,
+}
+
+pub fn get_pack_source(conn: &Connection, slug: &str) -> AppResult<Option<PackSource>> {
+    Ok(conn
+        .query_row(
+            "SELECT slug, name, owner, repo_slug, branch, subpath, url, version FROM packs WHERE slug = ?1",
+            params![slug],
+            |row| {
+                Ok(PackSource {
+                    slug: row.get(0)?,
+                    name: row.get(1)?,
+                    owner: row.get(2)?,
+                    repo_slug: row.get(3)?,
+                    branch: row.get(4)?,
+                    subpath: row.get(5)?,
+                    url: row.get(6)?,
+                    version: row.get(7)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+pub fn list_pack_sources(conn: &Connection) -> AppResult<Vec<PackSource>> {
+    let mut stmt = conn.prepare(
+        "SELECT slug, name, owner, repo_slug, branch, subpath, url, version FROM packs
+         WHERE owner <> '' AND repo_slug <> '' ORDER BY name COLLATE NOCASE",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(PackSource {
+                slug: row.get(0)?,
+                name: row.get(1)?,
+                owner: row.get(2)?,
+                repo_slug: row.get(3)?,
+                branch: row.get(4)?,
+                subpath: row.get(5)?,
+                url: row.get(6)?,
+                version: row.get(7)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn get_pack_update(conn: &Connection, slug: &str) -> AppResult<Option<SkillUpdateInfo>> {
+    let row: Option<(String, String, String, String, String)> = conn
+        .query_row(
+            "SELECT remote_ref, remote_sha, checked_at, status, message FROM pack_updates WHERE pack_slug = ?1",
+            params![slug],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .optional()?;
+    let Some((remote_ref, remote_sha, checked_at, status, message)) = row else {
+        return Ok(None);
+    };
+    let source = get_pack_source(conn, slug)?;
+    Ok(Some(SkillUpdateInfo {
+        slug: slug.to_string(),
+        status,
+        local_version: source
+            .as_ref()
+            .map(|s| s.version.clone())
+            .unwrap_or_default(),
+        remote_sha,
+        remote_ref,
+        checked_at,
+        message,
+        official_url: source.map(|s| s.url).unwrap_or_default(),
+    }))
+}
+
+pub fn save_pack_update(conn: &Connection, info: &SkillUpdateInfo) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO pack_updates(pack_slug, remote_ref, remote_sha, checked_at, status, message)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(pack_slug) DO UPDATE SET
+            remote_ref = excluded.remote_ref, remote_sha = excluded.remote_sha,
+            checked_at = excluded.checked_at, status = excluded.status, message = excluded.message",
+        params![
+            info.slug,
+            info.remote_ref,
+            info.remote_sha,
+            info.checked_at,
+            info.status,
+            info.message
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn remote_head(conn: &Connection, slug: &str) -> AppResult<(String, String)> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT remote_ref, remote_sha FROM pack_updates WHERE pack_slug = ?1",
+            params![slug],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.unwrap_or_default())
+}
+
+pub fn get_app_update_latest(conn: &Connection) -> AppResult<Option<crate::models::AppUpdateInfo>> {
+    Ok(meta_get(conn, "app_update_latest")?.and_then(|raw| serde_json::from_str(&raw).ok()))
+}
+
+pub fn save_app_update_latest(
+    conn: &Connection,
+    info: &crate::models::AppUpdateInfo,
+) -> AppResult<()> {
+    meta_set(conn, "app_update_latest", &serde_json::to_string(info)?)?;
+    meta_set(conn, "last_update_check_at", &info.checked_at)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1094,77 +1623,215 @@ mod tests {
         init_schema(&conn).unwrap();
         apply_scan(&mut conn, &outcome, true).unwrap();
         conn.execute(
-            "UPDATE packs SET category = '文档与办公', summary = '处理办公文档' WHERE slug IN ('docx','pdf')",
+            "UPDATE packs SET summary = '处理办公文档', summary_source = 'manual' WHERE slug = 'docx'",
             [],
         )
         .unwrap();
         conn.execute(
-            "UPDATE packs SET summary = '拆分与合并 PDF 文件专用' WHERE slug = 'pdf'",
+            "UPDATE packs SET summary = '拆分与合并 PDF 文件专用', summary_source = 'manual' WHERE slug = 'pdf'",
             [],
         )
         .unwrap();
         conn.execute(
-            "UPDATE packs SET category = '工程与开发流程' WHERE slug = 'weird'",
+            "UPDATE packs SET summary = '风险脚本与命令', summary_source = 'manual' WHERE slug = 'weird'",
             [],
         )
         .unwrap();
         rebuild_fts_all(&conn).unwrap();
-        let agents = vec![AgentDef {
-            id: "claude".into(),
-            label: "Claude Code".into(),
-            path: tmp
-                .path()
-                .join("agents-claude")
-                .to_string_lossy()
-                .to_string(),
-        }];
+        let agents = vec![
+            AgentDef {
+                id: "claude".into(),
+                label: "Claude Code".into(),
+                path: tmp
+                    .path()
+                    .join("agents-claude")
+                    .to_string_lossy()
+                    .to_string(),
+            },
+            AgentDef {
+                id: "codex".into(),
+                label: "Codex".into(),
+                path: tmp
+                    .path()
+                    .join("agents-codex")
+                    .to_string_lossy()
+                    .to_string(),
+            },
+        ];
         (tmp, conn, agents)
     }
 
-    #[test]
-    fn list_packs_search_filter_and_counts() {
-        let (_tmp, conn, agents) = fixture();
-        let base = ListQuery {
-            agent_id: "claude".into(),
+    fn query(agent_ids: &[&str]) -> ListQuery {
+        ListQuery {
+            agent_ids: agent_ids.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
-        };
-        let all = list_packs(&conn, &base, &agents).unwrap();
+        }
+    }
+
+    #[test]
+    fn init_schema_upgrades_legacy_v1_tables_in_place() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE packs (
+                slug TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'skill',
+                category TEXT NOT NULL DEFAULT '效率方法',
+                summary TEXT NOT NULL DEFAULT '',
+                summary_source TEXT NOT NULL DEFAULT '',
+                summary_updated_at TEXT,
+                description TEXT NOT NULL DEFAULT '',
+                version TEXT NOT NULL DEFAULT '',
+                license TEXT NOT NULL DEFAULT '',
+                repo TEXT NOT NULL DEFAULT '',
+                url TEXT NOT NULL DEFAULT '',
+                owner TEXT NOT NULL DEFAULT '',
+                repo_slug TEXT NOT NULL DEFAULT '',
+                branch TEXT NOT NULL DEFAULT '',
+                subpath TEXT NOT NULL DEFAULT '',
+                ready TEXT NOT NULL DEFAULT '',
+                avail TEXT NOT NULL DEFAULT '',
+                skill_count INTEGER NOT NULL DEFAULT 0,
+                file_count INTEGER NOT NULL DEFAULT 0,
+                char_count INTEGER NOT NULL DEFAULT 0,
+                risk_level TEXT NOT NULL DEFAULT 'none',
+                risk_score INTEGER NOT NULL DEFAULT 0,
+                fingerprint TEXT NOT NULL DEFAULT '',
+                scanned_at TEXT
+            );
+            CREATE TABLE pack_deps (
+                pack_slug TEXT NOT NULL,
+                requires_slug TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (pack_slug, requires_slug, kind)
+            );
+            INSERT INTO packs(slug, name, category) VALUES ('docx', 'docx', '文档与办公');
+            INSERT INTO pack_deps(pack_slug, requires_slug, kind) VALUES ('docx', 'pdf', 'hard');
+            PRAGMA user_version = 1;
+            "#,
+        )
+        .unwrap();
+        init_schema(&conn).unwrap();
+        for column in [
+            "category_source",
+            "suitable_agents",
+            "suitable_models",
+            "profile_source",
+        ] {
+            assert!(
+                table_has_column(&conn, "packs", column).unwrap(),
+                "{column}"
+            );
+        }
+        assert!(table_has_column(&conn, "pack_deps", "source").unwrap());
+        let (category, source): (String, String) = conn
+            .query_row(
+                "SELECT category, category_source FROM packs WHERE slug = 'docx'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(category, "文档办公");
+        assert_eq!(source, "auto");
+        let dep_source: String = conn
+            .query_row("SELECT source FROM pack_deps LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(dep_source, "legacy");
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn schema_is_v2_and_migration_upgrades_v1_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        conn.execute(
+            "INSERT INTO packs(slug, name, category) VALUES ('docx', 'docx', '科研与学术')",
+            [],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        migrate_schema(&conn).unwrap();
+        let (cat, source): (String, String) = conn
+            .query_row(
+                "SELECT category, category_source FROM packs WHERE slug = 'docx'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cat, "文档办公");
+        assert_eq!(source, "auto");
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn list_packs_search_filter_and_multi_agent_enabled() {
+        let (tmp, conn, agents) = fixture();
+        let all = list_packs(&conn, &query(&["claude"]), &agents).unwrap();
         assert_eq!(all.total, 3);
         assert_eq!(all.counts.all, 3);
         assert_eq!(all.counts.risk, 1);
         assert_eq!(all.items[0].name, "docx");
 
-        // Chinese substring via trigram FTS (>= 3 chars).
+        // Mount pdf on both agents, docx only on claude.
+        conn.execute(
+            "INSERT INTO mounts(pack_slug, agent_id, mounted_at) VALUES ('pdf','claude','now'),('pdf','codex','now'),('docx','claude','now')",
+            [],
+        )
+        .unwrap();
+        let _ = tmp;
+        let single = list_packs(&conn, &query(&["claude"]), &agents).unwrap();
+        assert_eq!(single.counts.enabled, 2);
+        let multi = list_packs(&conn, &query(&["claude", "codex"]), &agents).unwrap();
+        assert_eq!(multi.counts.enabled, 1);
+        let enabled_filter = list_packs(
+            &conn,
+            &ListQuery {
+                filter: "enabled".into(),
+                ..query(&["claude", "codex"])
+            },
+            &agents,
+        )
+        .unwrap();
+        assert_eq!(enabled_filter.total, 1);
+        assert_eq!(enabled_filter.items[0].slug, "pdf");
+
         let fts = ListQuery {
             query: "拆分与合并".into(),
-            agent_id: "claude".into(),
-            ..Default::default()
+            ..query(&["claude"])
         };
         let found = list_packs(&conn, &fts, &agents).unwrap();
         assert_eq!(found.total, 1);
         assert_eq!(found.items[0].slug, "pdf");
 
-        // Short queries fall back to LIKE.
         let short = ListQuery {
             query: "PDF".into(),
-            agent_id: "claude".into(),
-            ..Default::default()
+            ..query(&["claude"])
         };
         assert_eq!(list_packs(&conn, &short, &agents).unwrap().total, 1);
 
-        // Risk filter and category filter.
         let risky = ListQuery {
             filter: "risk".into(),
-            agent_id: "claude".into(),
-            ..Default::default()
+            ..query(&["claude"])
         };
         let found = list_packs(&conn, &risky, &agents).unwrap();
         assert_eq!(found.total, 1);
         assert_eq!(found.items[0].slug, "weird");
         let cat = ListQuery {
-            category: Some("文档与办公".into()),
-            agent_id: "claude".into(),
-            ..Default::default()
+            category: Some("文档办公".into()),
+            ..query(&["claude"])
         };
         let found = list_packs(&conn, &cat, &agents).unwrap();
         assert_eq!(found.total, 2);
@@ -1176,8 +1843,7 @@ mod tests {
         let (_tmp, conn, agents) = fixture();
         let q = ListQuery {
             query: "100%".into(),
-            agent_id: "claude".into(),
-            ..Default::default()
+            ..query(&["claude"])
         };
         assert_eq!(list_packs(&conn, &q, &agents).unwrap().total, 0);
     }
@@ -1185,16 +1851,11 @@ mod tests {
     #[test]
     fn list_skills_returns_all_and_filters() {
         let (_tmp, conn, agents) = fixture();
-        let q = ListQuery {
-            agent_id: "claude".into(),
-            ..Default::default()
-        };
-        let res = list_skills(&conn, &q, &agents).unwrap();
+        let res = list_skills(&conn, &query(&["claude"]), &agents).unwrap();
         assert_eq!(res.total, 3);
         let risk = ListQuery {
             filter: "risk".into(),
-            agent_id: "claude".into(),
-            ..Default::default()
+            ..query(&["claude"])
         };
         assert_eq!(list_skills(&conn, &risk, &agents).unwrap().total, 1);
     }
@@ -1202,7 +1863,8 @@ mod tests {
     #[test]
     fn detail_returns_skills_scripts_findings_and_caps() {
         let (_tmp, conn, agents) = fixture();
-        let detail = get_pack_detail(&conn, "weird", "claude", &agents).unwrap();
+        let detail =
+            get_pack_detail(&conn, "weird", &["claude".to_string()], &agents, None).unwrap();
         assert_eq!(detail.pack.slug, "weird");
         assert_eq!(detail.skills.len(), 1);
         assert_eq!(detail.scripts.len(), 1);
@@ -1210,7 +1872,7 @@ mod tests {
         assert_eq!(detail.finding_counts.high, 1);
         assert_eq!(detail.finding_total, 1);
         assert!(!detail.findings_truncated);
-        let err = get_pack_detail(&conn, "missing", "claude", &agents).unwrap_err();
+        let err = get_pack_detail(&conn, "missing", &[], &agents, None).unwrap_err();
         assert_eq!(err.code, crate::error::codes::NOT_FOUND);
     }
 
@@ -1239,8 +1901,7 @@ mod tests {
         );
         let q = ListQuery {
             query: "新的中文概述".into(),
-            agent_id: "claude".into(),
-            ..Default::default()
+            ..query(&["claude"])
         };
         let found = list_packs(&conn, &q, &agents).unwrap();
         assert_eq!(found.total, 1);
@@ -1256,13 +1917,97 @@ mod tests {
         let outcome = scan_packs(&packs, &fps, false, |_| {}).unwrap();
         assert_eq!(outcome.updated_packs, 0, "remaining packs are unchanged");
         apply_scan(&mut conn, &outcome, false).unwrap();
-        assert_eq!(stats(&conn, "claude").unwrap().packs, 2);
-        let err = get_pack_detail(&conn, "pdf", "claude", &agents).unwrap_err();
+        assert_eq!(stats(&conn, &["claude".to_string()]).unwrap().skills, 2);
+        let err = get_pack_detail(&conn, "pdf", &[], &agents, None).unwrap_err();
         assert_eq!(err.code, crate::error::codes::NOT_FOUND);
-        let q = ListQuery {
-            agent_id: "claude".into(),
-            ..Default::default()
+        assert_eq!(
+            list_packs(&conn, &query(&["claude"]), &agents)
+                .unwrap()
+                .total,
+            2
+        );
+    }
+
+    #[test]
+    fn profile_update_persists_manual_category_tags_and_dependencies() {
+        let (_tmp, mut conn, agents) = fixture();
+        let input = SkillProfileInput {
+            slug: "docx".into(),
+            category: "文档办公".into(),
+            suitable_agents: vec!["Codex".into(), "claude-code".into()],
+            suitable_models: vec!["gpt".into()],
+            dependencies: vec![crate::models::DependencyInput {
+                slug: "pdf".into(),
+                kind: "hard".into(),
+                reason: "依赖 PDF 工具".into(),
+            }],
         };
-        assert_eq!(list_packs(&conn, &q, &agents).unwrap().total, 2);
+        let result = update_skill_profile(&mut conn, &input).unwrap();
+        assert_eq!(result.suitable_agents, vec!["Codex", "claude-code"]);
+        assert_eq!(result.dependencies.len(), 1);
+        let detail =
+            get_pack_detail(&conn, "docx", &["claude".to_string()], &agents, None).unwrap();
+        assert_eq!(detail.pack.category_source, "manual");
+        assert_eq!(detail.pack.profile_source, "manual");
+        assert_eq!(detail.pack.suitable_agents, vec!["Codex", "claude-code"]);
+        assert_eq!(detail.dependencies.len(), 1);
+        assert_eq!(detail.dependencies[0].source, "manual");
+
+        // Validation failures do not mutate data.
+        let mut bad = input.clone();
+        bad.dependencies[0].slug = "docx".into();
+        assert!(update_skill_profile(&mut conn, &bad).is_err());
+        let mut bad_slug = input.clone();
+        bad_slug.slug = "missing".into();
+        assert_eq!(
+            update_skill_profile(&mut conn, &bad_slug).unwrap_err().code,
+            crate::error::codes::NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn reclassify_all_resets_auto_categories() {
+        let (_tmp, mut conn, _agents) = fixture();
+        conn.execute(
+            "UPDATE packs SET category = '乱七八糟', category_source = 'manual' WHERE slug = 'docx'",
+            [],
+        )
+        .unwrap();
+        let updated = reclassify_all(&mut conn).unwrap();
+        assert_eq!(updated, 3);
+        let cat: String = conn
+            .query_row("SELECT category FROM packs WHERE slug='docx'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(cat, "文档办公");
+    }
+
+    #[test]
+    fn prefs_roundtrip_sanitizes_agents_and_interval() {
+        let (_tmp, conn, agents) = fixture();
+        let defaults = load_prefs(&conn, &agents).unwrap();
+        assert!(!defaults.auto_check_updates);
+        assert!(!defaults.auto_update_download);
+        assert_eq!(defaults.auto_check_interval_days, 3);
+        let prefs = Prefs {
+            visible_agents: vec!["codex".into(), "ghost".into()],
+            selected_agents: vec!["claude".into(), "codex".into()],
+            theme: "neon".into(),
+            auto_check_updates: true,
+            auto_check_interval_days: 99,
+            auto_update_download: true,
+            update_repo: " owner/repo ".into(),
+            last_update_check_at: None,
+        };
+        let saved = save_prefs(&conn, &prefs, &agents).unwrap();
+        assert_eq!(saved.visible_agents, vec!["codex"]);
+        assert_eq!(saved.selected_agents, vec!["codex"]);
+        assert_eq!(saved.theme, "system");
+        assert_eq!(saved.auto_check_interval_days, 3);
+        assert_eq!(saved.update_repo, "owner/repo");
+        assert!(validate_update_repo("bad").is_err());
+        assert!(validate_update_repo("owner/repo").is_ok());
+        assert!(validate_update_repo("").is_ok());
     }
 }

@@ -1,8 +1,9 @@
-# SkillManager V1.0.0 规格说明书（SPEC）
+# SkillManager V1.1.0 规格说明书（SPEC）
 
-> 状态：V1.0.0 基线，已锁定  
-> 生效日期：2026-12-19  
+> 状态：V1.1.0 增量已锁定（V1.0.0 基线 + §13 增补）  
+> 生效日期：2026-12-20（V1.0.0 基线 2026-12-19）  
 > 规格地位：**文档即源码。SPEC 是唯一真实数据源。** 任何实现必须先能追溯到本文件中的条款；实现需要偏离时，先修改本 SPEC、写明理由与影响，再改代码。  
+> **优先级：§13 是 V1.1.0 的增量规格，与前文 §1–§11 冲突时一律以 §13 为准。**  
 > 诊断依据：`DIAGNOSIS.md`（阶段 0 输出）
 
 ---
@@ -468,3 +469,132 @@ npm run bench:ui
 | 2026-12-19 | 1.0.0 | 初版锁定；依据 `DIAGNOSIS.md` 决策 D1–D8 |
 | 2026-12-19 | 1.0.0 | 修订 §4.3.2/§4.5：DB 保存全部 findings/scripts，IPC 返回截断为 200/500，使 `finding_counts`/`finding_total` 反映全量并与 UI 一致 |
 | 2026-12-19 | 1.0.0 | 修订 §8.3：Windows GNU 工具链下 Tauri 的动态 `WebView2Loader.dll` 需与 exe 同目录（已实测缺 DLL 无法启动）；便携版改为 zip 分发（含 `skillmanager.exe` + `WebView2Loader.dll`），NSIS 安装器自动包含二者；目标与「用户双击应用、不依赖 bat」不变 |
+| 2026-12-20 | 1.1.0 | 新增 §13（优先级最高）：数据驻留安装目录并迁移旧 AppData DB；去掉「技能包」概念、单目录挂载与子技能折叠树；顶栏多选目标与设置界面；只读探查/内置与重复检测；运行环境依赖探测与安装指引；分类体系/适用标签/资料与依赖编辑；文件夹/ZIP 安装技能；技能来源更新；应用自更新（默认关闭、空闲检查、不拖慢启动）；工作目录归档整理与 v1.1.0 发布 |
+
+---
+
+## 13. V1.1.0 增量规格（2026-12-20，优先级高于前文冲突条款）
+
+> 需求来源：V1.0.0 交付后用户反馈。产品语义调整：顶层目录（`vault/_packs/<slug>`）在用户界面与文档中一律称 **「技能」**，其内部任意层级的 `SKILL.md` 称 **「子技能」**；不再使用「技能包」概念。内部数据库表名/命令名沿用 `packs` 等历史命名以避免无意义迁移，但所有用户可见文案必须使用「技能 / 子技能」。
+
+### 13.1 数据驻留（所有生成物位于安装目录）
+
+- **应用数据目录**：默认 `<exe_dir>/data/`（`SKILLMANAGER_DATA_DIR` 仍用于测试隔离）。其中包含 `skillmanager.db`、`webview/`（WebView2 用户数据目录，经 `WebviewWindowBuilder::data_directory` 重定向）、`updates/`（应用更新安装包）、`legacy-appdata/`（迁移备份）。
+- **WebView2 重定向**：主窗口在 `setup` 中用 `WebviewWindowBuilder` 创建（`tauri.conf.json` 不再静态声明窗口），`data_directory(<data_dir>/webview)`；localStorage / IndexedDB / 缓存随之落在安装目录。
+- **旧版迁移**：首次启动若 `<data_dir>/skillmanager.db` 不存在，而旧位置 `%APPDATA%/io.skillmanager.desktop/` 或 `%LOCALAPPDATA%/io.skillmanager.desktop/` 存在 `skillmanager.db`，则把旧目录完整复制到 `<data_dir>/legacy-appdata/`，再把 `skillmanager.db`（及存在的 `-wal`/`-shm`）复制到 `<data_dir>/`，成功后移除旧目录（失败只警告，不丢数据）。
+- **Workspace 不变**：技能库仍为 workspace 的 `vault/_packs`；技能更新备份写入 `<workspace>/_archive/pack-backups/<slug>-<timestamp>/`，不写入用户目录。应用自身不再向 `%APPDATA%` / `%LOCALAPPDATA%` 写数据库。
+- **便携形态**：便携 zip 为「散文件」目录（`skillmanager.exe` + 可选 `WebView2Loader.dll` + `README-PORTABLE.txt`），启动时只运行 exe，**不会每次启动解压**。GitHub Release 推荐 NSIS 安装器；安装目录可由用户选择（如 `D:\APP\SkillManager`），数据随安装目录的 `data/` 保存，升级安装保留 `data/`。
+
+### 13.2 概念与挂载粒度（单目录挂载）
+
+- **顶层技能 = 挂载单位**：左侧列表只展示顶层技能（约 96 个），不再提供 3,257 行扁平子技能视图。列表与详情使用「技能 / 子技能」文案。
+- **挂载 = 每个顶层技能 1 条目录联接**：`<agent.path>/<slug>` → `<workspace>/vault/_packs/<slug>`。不再为每个子技能单独建链接；子技能随父目录整体可见。
+- **旧链接迁移**：`reconcile_mounts` 识别 V1.0.0 留下的、指向 `vault/_packs/<slug>/…` 的自有子技能链接；为其所属顶层技能补齐新链接后删除旧自有链接；外来链接与真实目录不碰。`disable_pack` 先 preflight：仅当待删链接全部为本软件自有链接才删除该技能在目标目录下的所有自有链接（顶层 + 旧子技能链接），并删 `mounts` 行。
+- **子技能树**：`SKILL.md` 面板以 `rel_dir` 构建可折叠目录树（根节点为顶层技能/根 `SKILL.md`，文件夹显示子技能数量）；默认折叠，只显示第一层节点；点击文件夹展开/收起，点击子技能加载只读文档；支持在树内搜索过滤（匹配路径保留祖先）。1,262 个子技能的技能默认只显示少量折叠节点，不一次性渲染 1,262 行。
+- 详情标题/列表文案：顶层 `skillCount` 显示为「N 个子技能」；`stats` 改为 `{ skills（顶层数）, subSkills, mountedSelected, riskSkills }`。
+
+### 13.3 多目标挂载与设置
+
+- **顶栏右上角目标选择**：移除左侧「挂载目标」下拉；在标题栏下方新增 `TargetBar`，右侧显示可见智能体芯片（可多选），左侧显示当前技能库摘要与「探查内置技能」入口。芯片显示：标签、已挂载技能数、目录是否存在（提示用）。点击芯片切换选中；至少保留 1 个选中目标。
+- **多选语义**：
+  - 列表行开关：`checked` = 已挂载到**全部**所选目标；部分挂载显示琥珀色「部分 k/N」与半选视觉。点击开启 = 为所有未挂载的所选目标挂载（逐个跳过重复/内置项）；点击关闭 = 从所有已挂载的所选目标撤下。
+  - `filter=enabled` = 挂载到全部所选目标；`counts.enabled` 同义。`mountedAgents` 仍返回所有已挂载目标 id。
+  - 批量操作栏对所选目标集合生效；撤下确认文案列出目标名称；单目标行为与 V1.0 等价。
+  - 详情「挂载到智能体」卡片列出全部 8 个目标，可逐个开关（不受顶栏隐藏影响；隐藏目标标注「已隐藏」）。
+- **设置界面（标题栏齿轮按钮打开 Dialog/Panel）**，至少包含：
+  1. **挂载目标**：每个目标「在顶栏显示」开关；显示目录路径与是否存在；快捷「仅显示已存在目录的目标」；
+  2. **技能库与数据**：workspace 路径 + 选择/切换；只读显示数据目录（默认安装目录 `data/`）与迁移说明；
+  3. **外观**：主题 明/暗/跟随系统；
+  4. **分类维护**：「按新规则重新分类全部技能」按钮（确认后覆盖分类并标记自动）；
+  5. **技能更新**：「扫描全部技能更新」按钮、进度（事件）、最近结果（可用更新数/失败数/可用技能清单摘要）；
+  6. **应用更新**：见 §13.9。
+- **偏好持久化**：SQLite `meta.prefs`（JSON）保存 `visible_agents`、`selected_agents`、`theme`、`auto_check_updates`（默认 **false**）、`auto_check_interval_days`（`0=每次启动`，允许 1/3/7/14/30，默认 3）、`auto_update_download`（默认 **false**）、`update_repo`（默认编译期 `SKILLMANAGER_UPDATE_REPO` 或空）。默认 `visible_agents` = 目标目录实际存在的智能体（若一个都不存在则全部 8 个）；默认 `selected_agents` = 第一个可见目标。`update_prefs` 命令校验并保存；切换 workspace 不清空偏好。
+- 后端 `list_packs` / `list_skills` 的 `ListQuery` 改为 `{ query, filter, category, agent_ids }`；`get_pack_detail` 入参 `{ slug, agent_ids }`；依赖「已启用」= 对全部所选目标启用。`bootstrap` 返回 `{ version, workspace, data_dir, agents, prefs, stats, categories, scan }`；`stats.mountedSelected` 按全部所选目标统计。
+
+### 13.4 探查（只读）与内置/重复检测
+
+- **只读探查范围**（按目标，禁止写入）：
+  - `existing`：`<agent.path>` 下含 `SKILL.md` 的真实目录（非本软件链接）；
+  - `builtin`：`<agent.path>/.system/**/SKILL.md`（如 Codex 的 `create-statusline`、`imagegen`、`match-settings-to-the-task`、`openai-docs`、`review-agent`、`skill-creator`、`skill-installer`）；
+  - `plugin`：`~/.claude/plugins/cache/**/skills/**/SKILL.md`（Claude 插件缓存）、`<home>/.zcode/cli/plugins/cache/**/SKILL.md`（存在时）；`existing`：`~/.workbuddy/connectors/skills/**/SKILL.md`（存在时）；
+  - `managed`：本软件创建的、指向 `vault/_packs` 的链接（仅标记，不属于只读外部技能）。
+  - 递归深度 ≤8、跳过 `.git/node_modules`、单目标最多 500 条；只读文件，不跟随链接逃出允许根。
+- **探查命令**：`probe_agents() -> Vec<AgentProbe { agentId, label, path, exists, skills: Vec<ProbedSkill> }>`；`ProbedSkill { key, name, kind: builtin|plugin|existing|managed, path, skillMdPath, description, version, packSlug? }`；`get_probed_skill_document({ agentId, path }) -> ProbeSkillDocument`（canonicalize 后必须位于该智能体允许的只读根内；读取上限 1 MiB；返回 frontmatter/headings/body/path/kind/readOnly=true）。**不存在任何修改/删除内置技能的命令。**
+- **重复/内置检测（挂载前）**：
+  - 候选名 = 归一化 `slug`，以及存在根 `SKILL.md` 时的 frontmatter `name`；归一化 = 小写、空格/下划线转 `-`、去首尾 `-`。
+  - 目标已有名称集合来自该目标探查结果中的 `builtin` / `plugin` / `existing`（`managed` 不算）。
+  - 开启挂载时，对每个目标、每个待启用顶层技能：若候选名命中已有名称：
+    - 若源根 `SKILL.md`（无根则取首个 `SKILL.md`）规范化内容 SHA-256 与已有技能一致 → 跳过，reason = `builtin_identical`（kind 为 builtin/plugin）或 `existing_identical`；
+    - 否则跳过，reason = `builtin_conflict` 或 `existing_conflict`（内容不同但同名）；
+    - **不创建链接、不写 `mounts`、不覆盖已有目录**；返回 `ToggleResult.skipped: [{ agentId, name, slug, reason, existingKind, existingPath, existingName }]`，`enabled` 反映主技能是否实际挂载（全部目标均跳过则 `enabled=false`）。
+  - 多目标/批量操作对每个目标独立判定：能挂的照常挂，重复的跳过并汇总；前端收到非空 `skipped` 时弹出信息 Dialog（非原生 alert），逐条列出目标、技能、已有类型（内置/插件/已有目录）、路径与「内容一致/同名但内容不同」，并说明未修改内置技能、未重复挂载。
+  - 依赖闭包中若某依赖被判定为内置/已有重复：视为已满足，跳过该依赖链接，继续启用主技能。
+
+### 13.5 运行环境依赖探测与安装指引
+
+- **不捆绑运行时**：V1.1 仍不随包分发 Python/Node；优先定位用户电脑上已存在的依赖。探测在详情请求时进行，**绝不阻塞启动**；进程内缓存 60 秒。
+- **探测来源**：
+  - `bin`：`PATH`（含 `PATHEXT` 扩展）+ 常见位置 + 旧版目录 `<workspace>/_deps/{bin,node,npm,python/Scripts}` + `%APPDATA%/npm` + `~/.bun/bin`；
+  - `pip`：依次尝试可用 Python 解释器（`python`、`py -3`、`python3`、`%LOCALAPPDATA%/Programs/Python/Python3*/python.exe`、`<workspace>/_deps/runtime/python.exe`），执行 `importlib.metadata` 查询（超时 5s），返回版本与安装位置；
+  - `py`：检测解释器版本是否满足最低版本；
+  - `browser`：检测系统 Chrome/Edge 与 `<workspace>/_deps/browsers/**/chrome.exe|headless_shell.exe`；
+  - `acct`：状态恒为 `needs_config`（需登录/API Key，仅给官方链接）。
+- **内置注册表**：移植 V0.1.8 `deps.py::EXT` 的人工核验条目（docx/pptx/xlsx/pdf/graphify/notebooklm/agent-browser/baoyu-skills/remotion/webapp-testing/teardown/azure-skills/…），每条补全 `install_command` 与 `official_url`（官方站点/文档/PyPI 项目页等）；未知条目给通用 `pip install <name>` 或空命令 + 搜索占位，不编造不可用链接。
+- **文中提及依赖**：从技能内存正文启发式提取 `pip install X`、`npm install -g X`，标记 `source=mentioned`，仅作提示，不参与「必需」计数。
+- **详情 DTO**：`PackDetail.externalDeps: [ExternalDependency]`，字段 `{ kind, name, why, state: ok|missing|needs_config, location, version, detail, installCommand, officialUrl, source: required|mentioned }`；卡片显示 `已具备 / 未找到 / 需配置`；缺失项给出安装命令（可复制）与「打开官方安装页」（经系统浏览器）；`mentioned` 项若本机缺失仅提示，不标红为必需。
+- **权限与网络**：探测只执行本机 Python 版本/包查询子进程，不安装任何依赖、不修改 PATH/注册表；网络只在用户点击官方链接或应用/技能更新时发生。
+
+### 13.6 分类、适用标签、可编辑资料与 AI 提示词
+
+- **新分类体系（13 类）**：`文档办公`、`科研学术`、`软件开发`、`前端设计`、`图表可视化`、`视频媒体`、`浏览器自动化`、`搜索调研`、`写作内容`、`营销增长`、`云与安全`、`效率方法`、`综合合集`（未知/新增兜底归入 `效率方法` 或 `综合合集`；不再用「其他」空泛类）。
+- **自动分类**：`classify.rs` 以「显式 slug 映射（覆盖既有 96 个技能）+ 关键词规则」实现；扫描新技能、首次迁移 V1.0 库、设置中「重新自动分类」都会执行；`packs.category_source` = `auto` 时扫描可自动更新分类，`manual` 时保持用户设置。
+- **适用智能体/模型**：`packs.suitable_agents`、`packs.suitable_models` 以 JSON 数组字符串存储；自动检测规则：slug/摘要/正文关键词（codex、claude/claude code、cursor、gemini、gpt/openai、kimi、workbuddy、doubao 等）→ 标签如 `codex`、`claude-code`、`通用`；模型标签如 `gpt`、`claude`、`gemini`、`deepseek`、`通用`；无命中→`["通用"]`。`packs.profile_source` = `auto|manual`；手动保存后不被扫描覆盖。
+- **`update_skill_profile` 命令**：入参 `{ slug, category, suitableAgents: [String], suitableModels: [String], dependencies: [{ slug, kind: hard|soft, reason }] }`；校验（分类非空 ≤40 字；标签 ≤12 个且每个 ≤40 字；依赖目标存在且非自身；去重）；保存分类/标签并置 `manual`；对 `pack_deps` 以本次列表整体替换该技能的所有依赖（`source='manual'`）；重建该技能 FTS。`update_summary` 保持。
+- **UI**：「概览」展示适用标签徽章（顶栏副标题/元数据区）；新增「编辑技能资料」Dialog（分类下拉、适用智能体多选/输入、适用模型多选/输入、技能依赖编辑：目标技能下拉 + 硬/软依赖 + 原因 + 删除 + 添加）。依赖卡片提供「编辑依赖」入口。
+- **新安装技能默认无中文概述**：`summary` 为空，`summary_source=""`（界面显示「暂无中文概述」+ 编辑 + 复制 AI 补全提示词）。编辑资料/概述时提供「复制 AI 补全提示词」：包含技能名、英文描述、SKILL.md 摘要片段（≤6000 字）、要求输出 JSON（中文概述 150–250 字、分类、适用智能体、适用模型、依赖建议）。安全面板提供「复制 AI 安全复核提示词」（含规则发现、脱敏摘录与复核要求）。不内置 LLM API Key，不向任何外部服务自动发送技能内容。
+
+### 13.7 安装技能（从文件夹 / ZIP 导入）
+
+- 标题栏新增「安装技能」按钮，打开 Dialog：来源类型 `folder|zip`、路径（输入 + 系统选择框，ZIP 使用文件选择）、可选名称/slug、可选分类。
+- 命令 `install_skill_from_source({ kind, path, slug?, category? }) -> InstallResult { slug, name, subSkills, category }`：
+  - 源路径必须存在且为绝对路径；文件夹：若含 `SKILL.md` 则本身为根；否则若仅有一个子目录（常见仓库包装层）则下钻（最多 4 层）直到含 `SKILL.md` 或成为多技能集合；ZIP：用 `zip` crate 只读解析，**拒绝**绝对路径/`..`/盘符组件（防 zip-slip），限制解压 ≤200MB、≤20,000 文件，跳过 `.git`、`node_modules`、`__MACOSX`、`.DS_Store`。
+  - 在 `<workspace>/vault/_staging/import-<timestamp>-<rand>/` 准备内容，必须至少含一个 `SKILL.md`，否则报错并清理。
+  - slug 优先级：入参 `slug` → 根 `SKILL.md` frontmatter `name` → 源文件夹/zip 名；经 `validate_mount_name` 清洗；若 `<packs_root>/<slug>` 已存在 → `CONFLICT`（不覆盖）。
+  - 原子 `rename` 到 `<packs_root>/<slug>`；随后对该技能执行单技能增量扫描 + `apply_scan` + `reconcile_mounts`；新增行 `summary=''`，若入参给分类则 `category_source='manual'`，否则自动分类；适用标签自动检测。
+  - 失败路径清理 staging，不留下半成品。
+- 安装成功后前端刷新并选中新技能；列表/详情显示空概述占位与补全入口。
+
+### 13.8 技能更新（来源仓库）
+
+- 数据：`pack_updates(pack_slug PRIMARY KEY, remote_ref, remote_sha, checked_at, status, message)`；每次扫描/更新写入。`PackListItem.updateAvailable: bool`；`PackDetail.update: Option<SkillUpdateInfo>`；`SkillUpdateInfo { slug, status: up_to_date|update_available|baseline|not_configured|error, localVersion, remoteSha, remoteRef, checkedAt, message, officialUrl }`。
+- **远端版本探测**：使用 GitHub 原子订阅 `https://github.com/{owner}/{repo}/commits/{branch}.atom`（`branch` 为空/`HEAD` 时依次尝试 `main`、`master`），解析首个 40 位提交 SHA 与更新时间；超时 8s、UA `SkillManager/1.1.0`，不持有数据库锁。无 `owner/repo` → `not_configured`。
+- **基线逻辑**：本地 `version` 含 `@<sha≥6>` 且与远端 SHA 前缀一致 → `up_to_date`；已有 `remote_sha` 且相等 → `up_to_date`，不等 → `update_available`；否则写入基线并返回 `baseline`（提示再次检查可判断更新）。所有状态都持久化 `remote_sha/checked_at`。
+- **执行更新**：`update_skill(slug)` 为异步命令，网络与解压不持锁：
+  1. 解析仓库/分支/subpath；下载 `https://codeload.github.com/{owner}/{repo}/zip/refs/heads/{branch}`（≤150MB，超时 30s 连接 / 120s 读）；
+  2. 解压到 `<workspace>/vault/_staging/update-<slug>-<timestamp>`，剥离 ZIP 第一层目录并按 `subpath` 定位，套用 §13.7 的路径/大小校验；必须含 `SKILL.md`；
+  3. 持有核心锁：现有目录 `rename` 到 `<workspace>/_archive/pack-backups/<slug>-<YYYYMMDD-HHMMSS>/`（备份失败则中止），新目录 `rename` 到 `<packs_root>/<slug>`，失败回滚；随后仅扫描该技能并 `apply_scan`（保留分类/概述/手动资料/updates 不受影响的字段）+ `reconcile_mounts` + 清 staging；更新 `pack_updates` 为 `up_to_date`（新 SHA）。
+  4. `update_skill` 返回 `{ slug, backupPath, subSkills, message }`；UI 更新前使用自定义确认 Dialog（说明将备份到 `_archive/pack-backups` 并替换当前技能目录，不影响其它技能）。
+- **批量扫描**：`scan_skill_updates` 后台顺序探测所有含官方源的技能（同一时刻仅一个任务，`AtomicBool`）；事件 `skill-update:progress { done, total, current, available, failed }`、`skill-update:complete { checked, available, failed, availableSlugs }`；网络失败逐项记 `error` 不中断；默认不联网，仅用户点击时执行。
+- UI：详情「来源与更新」卡片（仓库链接、版本、最近检查状态、检查更新、更新到最新）；列表行对 `updateAvailable=true` 显示「可更新」徽章；设置页「技能更新」提供批量扫描与进度。
+
+### 13.9 应用自更新（GitHub Releases，默认关闭）
+
+- **设置项**（`prefs`）：`update_repo`（`owner/name`，默认 `option_env!("SKILLMANAGER_UPDATE_REPO")` 或空）；`auto_check_updates` 默认 **false**；`auto_check_interval_days` ∈ {0,1,3,7,14,30}（0=每次启动）默认 3；`auto_update_download` 默认 **false**；`last_update_check_at` 存于 `meta`。
+- **检查更新**：`check_app_update`（异步，网络不持锁）：`GET https://api.github.com/repos/{repo}/releases/latest`（UA + `Accept: application/vnd.github+json`，超时 10s），解析 `tag_name/name/body/html_url/published_at/assets[{name,browser_download_url,size}]`；语义化版本比较当前 `1.1.0` 与 `tag_name`（去前缀 `v`）；状态 `update_available|up_to_date|no_release|not_configured|error`。保存最近结果 JSON 到 `meta.app_update_latest` 与 `meta.last_update_check_at`。404→`no_release`；403/限流/断网→`error` + 用户可读消息。
+- **自动检查**：前端在 UI 就绪且空闲 5 秒后调用 `maybe_auto_update`；后端仅当 `auto_check_updates=true`、`update_repo` 非空且满足间隔（`0` 每次启动，否则距上次检查 ≥ N 天）才发起网络检查；**绝不阻塞启动关键路径**；断网/失败静默记录到结果，不弹错误打扰。
+- **自动下载（自动更新）**：`auto_update_download=true` 且发现新版本时，自动选择安装包资产（优先名称含 `setup.exe`；其次 `.exe`；否则仅提示 Release 链接）并下载到 `<data_dir>/updates/<安全文件名>`（≤300MB，流式写盘）；手动 `download_app_update(assetName)` 使用 `meta.app_update_latest` 中的 URL，校验 https 且 host ∈ {github.com, objects.githubusercontent.com, api.github.com}、文件名仅 `[A-Za-z0-9._-]+`、扩展名 `.exe|.zip`。结果记录 `downloadedPath`。
+- **安装更新**：`install_app_update` 仅接受位于 `<data_dir>/updates/` 且扩展名 `.exe` 的文件；启动隐藏 PowerShell 助手：等待当前进程 PID 退出后执行 `Start-Process <installer> -ArgumentList '/S','/D=<exe_dir>' -Wait`（安装到当前目录，保留 `data/`），随后主进程退出；失败返回可读错误。`.zip` 资产不自动安装，仅提供打开所在目录/Release 页。
+- **UI（设置 → 应用更新）**：显示当前版本、更新源仓库输入框（`owner/repo`）、开关「启动后空闲时自动检查更新（默认关闭）」、间隔选择（每次启动/1/3/7/14/30 天）、开关「发现新版本后自动下载安装包（仍会先询问再安装，默认关闭）」、按钮「检查更新」、最近检查时间、状态/新版本说明/Release 链接、下载进度/已下载路径、「退出并安装更新」按钮；标题栏设置齿轮在有可用更新时显示提示点。
+
+### 13.10 工作目录整理与开源仓库
+
+- 新建 `_archive/`（`.gitignore` 排除）：`_archive/legacy-v0.1.8/` 收纳 `SkillManager_V0.1.8/`、`历史版本/`、`启动.bat`、`当前版本.md`、`变更记录.md`；`_archive/vault-backups/` 收纳 `vault/_packs/*.bak/` 更新备份；`_archive/README.md` 说明来源、为何不参与运行、如何回退与删除。
+- 工作区根目录只保留 V1.1 项目文件、`vault/`（活技能库）、`_deps/`（旧版便携运行时/依赖，V1 不依赖但作为依赖探测来源保留）、`_archive/`（归档）；`.gitignore` 增加 `/_archive/`，旧显式忽略项可保留。
+- GitHub Release 推荐上传 NSIS 安装器为主产物，便携 zip 为散文件目录（非自解压）；README 明确说明。
+- 版本号三处一致为 `1.1.0`；`CHANGELOG.md` 增加 `1.1.0 - 2026-12-20`；Git 标签 `v1.1.0`。
+
+### 13.11 V1.1.0 验收补充
+
+- 既有 §8.1–§8.4 继续通过；Rust 测试需覆盖：v1→v2 schema 迁移、单目录挂载与旧子技能链接清理、重复/内置跳过（同名冲突与内容一致）、依赖探测（Python `_deps` 路径与缺失状态）、分类器、元数据编辑持久化、zip 导入安全（zip-slip 拒绝）、版本比较/更新资产选择。
+- 新增 `cargo test --release bench_real_scan`（真实库增量 ≤800ms）继续达标；冷启动中位数仍 ≤800ms（数据目录迁移到安装目录后重测）。
+- `npm run e2e:real` 更新为验证：数据目录位于隔离目录 `<exe_dir>/data`（使用非 mock exe）、顶栏多选目标（同时挂载到 2 个隔离目标且每个目标只有一条顶层联接）、Codex 内置/Claude 已有同名技能的跳过提示、探查面板只读列出 Codex `.system`、依赖卡片显示 `python-docx` 已具备（来自旧 `_deps/runtime/python.exe`）、子技能树默认折叠、设置页开关与数据目录显示、以及生成新截图。

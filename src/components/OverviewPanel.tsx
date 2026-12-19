@@ -1,20 +1,31 @@
 import { useEffect, useState } from "react";
 import {
+  AlertCircle,
+  ArrowUpCircle,
   Bot,
+  CheckCircle2,
+  Copy,
   ExternalLink,
   FolderOpen,
+  GitBranch,
   Info,
+  KeyRound,
   Layers,
   Link2,
   Pencil,
   Plus,
+  RefreshCw,
   Save,
   Sparkles,
+  TerminalSquare,
   X,
 } from "lucide-react";
 
-import { pendingKey, useAppStore } from "@/store/useAppStore";
+import { api } from "@/lib/api";
+import { buildSummaryPrompt } from "@/lib/prompts";
+import type { ExternalDependency } from "@/lib/types";
 import { cn, formatChars, formatNumber } from "@/lib/utils";
+import { EMPTY_AGENT_IDS, pendingKey, useAppStore } from "@/store/useAppStore";
 
 import {
   Badge,
@@ -29,6 +40,29 @@ import {
 const SOURCE_TEXT: Record<string, string> = {
   "ai-official": "AI 阅读官方项目后总结",
   manual: "用户手动填写",
+};
+
+const DEP_STATE_LABEL: Record<string, string> = {
+  ok: "已具备",
+  missing: "未找到",
+  needs_config: "需配置",
+};
+
+const DEP_KIND_LABEL: Record<string, string> = {
+  bin: "命令行工具",
+  pip: "Python 包",
+  py: "Python 解释器",
+  npm: "Node 包",
+  browser: "浏览器",
+  acct: "账号 / 配置",
+};
+
+const UPDATE_STATUS_LABEL: Record<string, string> = {
+  up_to_date: "已是最新",
+  update_available: "可更新",
+  baseline: "已记录基线",
+  not_configured: "未配置来源",
+  error: "检查失败",
 };
 
 function MetaItem({
@@ -50,15 +84,107 @@ function MetaItem({
   );
 }
 
+function ExternalDependencyRow({ dep }: { dep: ExternalDependency }) {
+  const copyText = useAppStore((s) => s.copyText);
+  const openExternal = useAppStore((s) => s.openExternal);
+  const mentioned = dep.source === "mentioned";
+  const missingRequired = dep.state === "missing" && !mentioned;
+  const stateTone =
+    dep.state === "ok" ? "success" : dep.state === "needs_config" ? "warning" : missingRequired ? "danger" : "warning";
+  const stateText =
+    dep.state === "missing" && mentioned ? "未找到（文中提及）" : DEP_STATE_LABEL[dep.state] ?? dep.state;
+  const StateIcon = dep.state === "ok" ? CheckCircle2 : dep.state === "needs_config" ? KeyRound : AlertCircle;
+
+  return (
+    <div
+      className={cn(
+        "rounded-xl border px-3.5 py-3",
+        missingRequired ? "border-destructive/25 bg-risk-high-bg/40" : "border-border/75 bg-background/35",
+      )}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <StateIcon
+          className={cn(
+            "size-4 shrink-0",
+            dep.state === "ok"
+              ? "text-success"
+              : missingRequired
+                ? "text-risk-high"
+                : "text-warning",
+          )}
+          aria-hidden="true"
+        />
+        <span className="font-mono text-[13px] font-semibold text-foreground">{dep.name}</span>
+        <Badge tone="outline">{DEP_KIND_LABEL[dep.kind] ?? dep.kind}</Badge>
+        <Badge tone={stateTone}>{stateText}</Badge>
+        <Badge tone={mentioned ? "neutral" : "primary"}>{mentioned ? "文中提及" : "必需"}</Badge>
+        {dep.version && <span className="font-tabular text-[11px] text-muted-foreground">v{dep.version}</span>}
+      </div>
+      <div className="mt-1.5 text-[12px] leading-relaxed text-muted-foreground">
+        {dep.why || "技能运行所需依赖"}
+        {dep.detail ? ` · ${dep.detail}` : ""}
+      </div>
+      {dep.location && (
+        <div className="mt-1 break-all font-mono text-[10.5px] text-muted-foreground/85">
+          位置：{dep.location}
+        </div>
+      )}
+      {(dep.state !== "ok") && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          {dep.installCommand && (
+            <div className="flex min-w-0 items-center gap-1 rounded-lg border border-border/75 bg-muted/55 py-1 pl-2.5 pr-1">
+              <code className="selectable truncate font-mono text-[11.5px] text-foreground/90">
+                {dep.installCommand}
+              </code>
+              <Tip label="复制安装命令（不会自动执行）" side="top">
+                <Button
+                  variant="ghost"
+                  size="iconSm"
+                  className="size-6"
+                  aria-label={`复制 ${dep.name} 的安装命令`}
+                  onClick={() => void copyText(dep.installCommand, "已复制安装命令")}
+                >
+                  <Copy className="size-3" aria-hidden="true" />
+                </Button>
+              </Tip>
+            </div>
+          )}
+          {dep.officialUrl && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2.5 text-[11.5px]"
+              onClick={() => openExternal(dep.officialUrl)}
+            >
+              <ExternalLink className="size-3" aria-hidden="true" />
+              打开官方安装页
+            </Button>
+          )}
+          {mentioned && dep.state === "missing" && (
+            <span className="text-[11px] text-muted-foreground">
+              仅在 SKILL.md 正文中提到，可按需安装。
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function OverviewPanel() {
   const detail = useAppStore((s) => s.detail);
-  const agentId = useAppStore((s) => s.agentId);
-  const agents = useAppStore((s) => s.agents);
+  const selectedAgents = useAppStore((s) => s.prefs?.selectedAgents ?? EMPTY_AGENT_IDS);
   const pending = useAppStore((s) => s.pending);
   const updateSummary = useAppStore((s) => s.updateSummary);
   const togglePack = useAppStore((s) => s.togglePack);
+  const togglePackForAgent = useAppStore((s) => s.togglePackForAgent);
   const selectPack = useAppStore((s) => s.selectPack);
   const openExternal = useAppStore((s) => s.openExternal);
+  const openEditProfile = useAppStore((s) => s.openEditProfile);
+  const openImport = useAppStore((s) => s.openImport);
+  const copyText = useAppStore((s) => s.copyText);
+  const checkSkillUpdate = useAppStore((s) => s.checkSkillUpdate);
+  const requestConfirm = useAppStore((s) => s.requestConfirm);
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -77,15 +203,46 @@ export function OverviewPanel() {
   const draftLength = draft.trim().length;
   const tooLong = draftLength > 2000;
   const unchanged = draft.trim() === pack.summary.trim();
-  const currentAgent = agents.find((a) => a.id === agentId);
   const sourceLabel =
     SOURCE_TEXT[pack.summarySource] ??
     (pack.summarySource ? pack.summarySource : "尚未填写来源");
+  const update = detail.update;
+  const checkBusy = Boolean(pending[pendingKey("checkUpdate", pack.slug)]);
+  const updateBusy = Boolean(pending[pendingKey("updateSkill", pack.slug)]);
+  const hasSource = Boolean(pack.owner && pack.repoSlug);
 
   const saveSummary = async () => {
     if (tooLong || unchanged) return;
     const ok = await updateSummary(draft.trim());
     if (ok) setEditing(false);
+  };
+
+  const copySummaryPrompt = async () => {
+    if (!detail) return;
+    let body = "";
+    let meta: { relDir?: string; name?: string } | undefined;
+    const first = detail.skills[0];
+    if (first) {
+      try {
+        const doc = await api.getSkillDocument({ skillId: first.id });
+        body = doc.body;
+        meta = { relDir: doc.relDir, name: doc.name };
+      } catch {
+        // Prompt still works with the description and subskill list.
+      }
+    }
+    await copyText(buildSummaryPrompt(detail, body, meta), "已复制 AI 补全提示词");
+  };
+
+  const askUpdateSkill = () => {
+    requestConfirm({
+      title: `更新技能 ${pack.name}？`,
+      description: `将从官方来源下载最新内容，先把当前目录备份到 workspace/_archive/pack-backups/，再替换 vault/_packs/${pack.slug}。\n摘要、分类、适用标签与手动依赖会保留；其他技能与目标目录的挂载不受影响。`,
+      confirmLabel: "下载并更新",
+      onConfirm: async () => {
+        await useAppStore.getState().updateSkill(pack.slug);
+      },
+    });
   };
 
   return (
@@ -96,32 +253,56 @@ export function OverviewPanel() {
             <Layers className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <span>
               <strong className="font-semibold">组合技能：</strong>
-              这是一组互为依赖的底层技能，由主 skill 自动带出，通常不需要单独挂载；手动挂载也只影响对应的主流程。
+              这是一组互为依赖的底层技能，由主技能自动带出，通常不需要单独挂载；挂载时也只创建一条顶层目录联接。
             </span>
           </div>
         )}
 
         <section className="rounded-2xl border border-border/85 bg-card p-5 shadow-sm">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Sparkles className="size-4 text-primary" aria-hidden="true" />
             <h2 className="text-[13.5px] font-semibold tracking-tight">中文概述</h2>
-            <Badge tone={pack.summarySource === "manual" ? "primary" : "neutral"} className="ml-1">
-              {pack.summarySource === "manual" ? "手动填写" : pack.summarySource === "ai-official" ? "AI 总结" : "未标注"}
+            <Badge
+              tone={
+                pack.summarySource === "manual"
+                  ? "primary"
+                  : pack.summarySource === "ai-official"
+                    ? "success"
+                    : "neutral"
+              }
+              className="ml-1"
+            >
+              {pack.summarySource === "manual"
+                ? "手动填写"
+                : pack.summarySource === "ai-official"
+                  ? "AI 总结"
+                  : "暂无中文概述"}
             </Badge>
-            <span className="ml-auto text-[11px] text-muted-foreground">{sourceLabel}</span>
-            {!editing && (
+            <span className="text-[11px] text-muted-foreground">{sourceLabel}</span>
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  setDraft(pack.summary);
-                  setEditing(true);
-                }}
+                onClick={() => void copySummaryPrompt()}
+                title="复制包含技能描述与 SKILL.md 片段的提示词，自行粘贴给任意 AI 补全，应用不会自动发送内容"
               >
-                <Pencil className="size-3.5" aria-hidden="true" />
-                编辑概述
+                <Copy className="size-3.5" aria-hidden="true" />
+                复制 AI 补全提示词
               </Button>
-            )}
+              {!editing && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setDraft(pack.summary);
+                    setEditing(true);
+                  }}
+                >
+                  <Pencil className="size-3.5" aria-hidden="true" />
+                  {pack.summary ? "编辑概述" : "补全概述"}
+                </Button>
+              )}
+            </div>
           </div>
 
           {editing ? (
@@ -131,11 +312,11 @@ export function OverviewPanel() {
                 onChange={(event) => setDraft(event.target.value)}
                 rows={5}
                 aria-label="编辑中文概述"
-                placeholder="用 150–250 字概括这个技能包解决什么问题、什么时候使用…"
+                placeholder="用 150–250 字概括这个技能解决什么问题、什么时候使用…"
                 className={cn(tooLong && "border-destructive focus-visible:border-destructive")}
                 autoFocus
               />
-              <div className="mt-2 flex items-center gap-2">
+              <div className="mt-2 flex flex-wrap items-center gap-2">
                 <span
                   className={cn(
                     "font-tabular text-[11px]",
@@ -177,9 +358,9 @@ export function OverviewPanel() {
               {pack.summary}
             </p>
           ) : (
-            <p className="mt-3 text-[13px] italic text-muted-foreground">
-              还没有中文概述。点击「编辑概述」补充，方便在列表中快速识别这个包。
-            </p>
+            <div className="mt-3 rounded-xl border border-dashed border-border bg-background/35 px-3.5 py-3 text-[12.5px] leading-relaxed text-muted-foreground">
+              暂无中文概述。新安装的技能默认没有概述：可以点击「补全概述」手动填写，或复制 AI 补全提示词交给任意 AI 生成后粘贴回来。
+            </div>
           )}
 
           {pack.description && pack.description !== pack.summary && (
@@ -194,22 +375,50 @@ export function OverviewPanel() {
         </section>
 
         <section className="rounded-2xl border border-border/85 bg-card p-5 shadow-sm">
-          <div className="mb-3 flex items-center gap-2">
+          <div className="mb-3 flex flex-wrap items-center gap-2">
             <Layers className="size-4 text-primary" aria-hidden="true" />
-            <h2 className="text-[13.5px] font-semibold tracking-tight">元数据</h2>
+            <h2 className="text-[13.5px] font-semibold tracking-tight">元数据与适用标签</h2>
             <RiskBadge level={pack.riskLevel} className="ml-1" />
-            {pack.url && (
-              <Button
-                variant="outline"
-                size="sm"
-                className="ml-auto"
-                onClick={() => openExternal(pack.url)}
-              >
-                <ExternalLink className="size-3.5" aria-hidden="true" />
-                打开官方仓库
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              {pack.url && (
+                <Button variant="outline" size="sm" onClick={() => openExternal(pack.url)}>
+                  <ExternalLink className="size-3.5" aria-hidden="true" />
+                  打开官方仓库
+                </Button>
+              )}
+              <Button variant="outline" size="sm" onClick={openEditProfile}>
+                <Pencil className="size-3.5" aria-hidden="true" />
+                编辑资料与依赖
               </Button>
-            )}
+            </div>
           </div>
+
+          <div className="mb-3 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-medium text-muted-foreground">适用智能体：</span>
+            {pack.suitableAgents.length ? (
+              pack.suitableAgents.map((tag) => (
+                <Badge key={tag} tone="primary" className="font-mono">
+                  {tag}
+                </Badge>
+              ))
+            ) : (
+              <span className="text-[11px] text-muted-foreground/70">未标注</span>
+            )}
+            <span className="ml-2 text-[11px] font-medium text-muted-foreground">适用模型：</span>
+            {pack.suitableModels.length ? (
+              pack.suitableModels.map((tag) => (
+                <Badge key={tag} tone="outline" className="font-mono">
+                  {tag}
+                </Badge>
+              ))
+            ) : (
+              <span className="text-[11px] text-muted-foreground/70">未标注</span>
+            )}
+            <span className="ml-auto text-[10.5px] text-muted-foreground/75">
+              资料维护：{pack.profileSource === "manual" || pack.categorySource === "manual" ? "手动" : "自动检测"}
+            </span>
+          </div>
+
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
             <MetaItem label="版本">
               <span className="block truncate font-mono text-xs" title={pack.version || "未标注"}>
@@ -224,8 +433,8 @@ export function OverviewPanel() {
             <MetaItem label="分类">
               <span className="block truncate">{pack.category}</span>
             </MetaItem>
-            <MetaItem label="包类型">
-              {pack.kind === "companion" ? "组合技能" : "技能包"}
+            <MetaItem label="技能类型">
+              {pack.kind === "companion" ? "组合技能" : "技能"}
             </MetaItem>
             <MetaItem label="子技能">
               <span className="font-tabular">{formatNumber(pack.skillCount)} 个</span>
@@ -243,14 +452,13 @@ export function OverviewPanel() {
               </span>
             </MetaItem>
             <MetaItem label="来源仓库" className="col-span-2">
-              <span className="block truncate font-mono text-xs" title={pack.repo || "本地包"}>
-                {pack.repo || "本地包（未登记远端）"}
+              <span className="block truncate font-mono text-xs" title={pack.repo || "本地技能"}>
+                {pack.repo || "本地技能（未登记远端仓库）"}
               </span>
             </MetaItem>
             <MetaItem label="最近扫描" className="col-span-2">
               <span className="block truncate font-tabular text-xs text-muted-foreground">
                 {pack.scannedAt ?? "尚未扫描"}
-                {pack.avail ? ` · ${pack.avail}` : ""}
               </span>
             </MetaItem>
           </div>
@@ -261,15 +469,16 @@ export function OverviewPanel() {
             <Bot className="size-4 text-primary" aria-hidden="true" />
             <h2 className="text-[13.5px] font-semibold tracking-tight">挂载到智能体</h2>
             <span className="ml-auto text-[11px] text-muted-foreground">
-              当前目标：{currentAgent?.label ?? "—"}
+              顶栏所选目标：{selectedAgents.length} 个
             </span>
           </div>
           <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
-            每个智能体各自独立：开启只在该目标目录下创建指向库内技能目录的联接，撤下只移除联接，技能文件本体永不移动或删除。
+            每个目标只创建一条顶层目录联接 <code className="rounded bg-muted px-1 font-mono">{"<目标目录>/<slug>"}</code> →{" "}
+            <code className="rounded bg-muted px-1 font-mono">vault/_packs/&lt;slug&gt;</code>，全部子技能随目录整体可见；撤下只移除联接，技能文件本体永不移动或删除。
           </p>
           <div className="grid gap-2 sm:grid-cols-2">
             {detail.agents.map((agent) => {
-              const isCurrent = agent.id === agentId;
+              const isSelected = selectedAgents.includes(agent.id);
               const key = pendingKey("toggle", pack.slug, agent.id);
               const busy = Boolean(pending[key]);
               return (
@@ -277,7 +486,8 @@ export function OverviewPanel() {
                   key={agent.id}
                   className={cn(
                     "flex items-center gap-3 rounded-xl border px-3 py-2.5 transition-colors",
-                    isCurrent ? "border-primary/35 bg-accent/30" : "border-border/75 bg-background/35",
+                    isSelected ? "border-primary/35 bg-accent/30" : "border-border/75 bg-background/35",
+                    !agent.visible && "opacity-80",
                   )}
                 >
                   <div
@@ -292,10 +502,15 @@ export function OverviewPanel() {
                     {agent.label.slice(0, 1).toUpperCase()}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="truncate text-[13px] font-medium">{agent.label}</span>
-                      {isCurrent && <Badge tone="primary">当前</Badge>}
-                      {!agent.exists && <Badge tone="warning" title="该目标目录尚未创建，首次挂载时会自动创建">目录待创建</Badge>}
+                      {isSelected && <Badge tone="primary">当前目标</Badge>}
+                      {!agent.visible && <Badge tone="neutral">已隐藏</Badge>}
+                      {!agent.exists && (
+                        <Badge tone="warning" title="该目标目录尚未创建，首次挂载时会自动创建">
+                          目录待创建
+                        </Badge>
+                      )}
                     </div>
                     <Tip label={agent.path} side="bottom">
                       <div className="truncate font-mono text-[10.5px] text-muted-foreground">
@@ -308,7 +523,7 @@ export function OverviewPanel() {
                   ) : (
                     <Switch
                       checked={agent.enabled}
-                      onCheckedChange={(checked) => void togglePack(pack.slug, checked, agent.id)}
+                      onCheckedChange={(checked) => void togglePackForAgent(pack.slug, agent.id, checked)}
                       aria-label={`${agent.enabled ? "从" : "挂到"} ${agent.label} ${agent.enabled ? "撤下" : "挂载"} ${pack.name}`}
                     />
                   )}
@@ -319,22 +534,33 @@ export function OverviewPanel() {
         </section>
 
         <section className="rounded-2xl border border-border/85 bg-card p-5 shadow-sm">
-          <div className="mb-3 flex items-center gap-2">
+          <div className="mb-3 flex flex-wrap items-center gap-2">
             <Link2 className="size-4 text-primary" aria-hidden="true" />
             <h2 className="text-[13.5px] font-semibold tracking-tight">技能依赖</h2>
             {detail.dependencies.length > 0 && (
               <Badge className="ml-1 font-tabular">{detail.dependencies.length}</Badge>
             )}
+            <Button variant="outline" size="sm" className="ml-auto" onClick={openEditProfile}>
+              <Pencil className="size-3.5" aria-hidden="true" />
+              编辑依赖
+            </Button>
           </div>
           {detail.dependencies.length === 0 ? (
-            <div className="flex items-center gap-2 rounded-xl border border-dashed border-border bg-background/35 px-4 py-3 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-border bg-background/35 px-4 py-3 text-xs text-muted-foreground">
               <Link2 className="size-3.5" aria-hidden="true" />
-              没有需要额外挂载的包，可独立使用。
+              <span>没有需要额外挂载的依赖技能，可独立使用。</span>
+              <button
+                type="button"
+                onClick={openEditProfile}
+                className="ml-auto text-primary underline-offset-2 hover:underline"
+              >
+                添加依赖
+              </button>
             </div>
           ) : (
             <div className="space-y-2">
               {detail.dependencies.map((dep) => {
-                const key = pendingKey("toggle", dep.slug, agentId);
+                const key = pendingKey("toggle", dep.slug, selectedAgents.join(","));
                 const busy = Boolean(pending[key]);
                 return (
                   <div
@@ -346,22 +572,26 @@ export function OverviewPanel() {
                       onClick={() => void selectPack(dep.slug)}
                       className="min-w-0 flex-1 text-left outline-none focus-visible:underline"
                     >
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate text-[13px] font-medium text-foreground hover:text-primary">
                           {dep.name}
                         </span>
                         <Badge tone={dep.kind === "hard" ? "primary" : "neutral"}>
                           {dep.kind === "hard" ? "硬依赖" : "软依赖"}
                         </Badge>
+                        <Badge tone="outline">{dep.source === "manual" ? "手动" : "自动"}</Badge>
                         {dep.enabled && (
                           <Badge tone="success">
                             <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
-                            已启用
+                            已挂载到所选目标
                           </Badge>
                         )}
                       </div>
                       <div className="mt-0.5 truncate text-[11.5px] text-muted-foreground" title={dep.reason}>
-                        {dep.reason || (dep.kind === "hard" ? "启用本包时会自动一起启用" : "可选搭配，缺省仍可使用")}
+                        {dep.reason ||
+                          (dep.kind === "hard"
+                            ? "挂载本技能时会自动一起挂载"
+                            : "可选搭配，缺省仍可使用")}
                       </div>
                     </button>
                     <Button
@@ -372,11 +602,143 @@ export function OverviewPanel() {
                       onClick={() => void togglePack(dep.slug, true)}
                     >
                       {!dep.enabled && <Plus className="size-3.5" aria-hidden="true" />}
-                      {dep.enabled ? "已启用" : "挂载"}
+                      {dep.enabled ? "已挂载" : "挂载"}
                     </Button>
                   </div>
                 );
               })}
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-2xl border border-border/85 bg-card p-5 shadow-sm">
+          <div className="mb-1 flex flex-wrap items-center gap-2">
+            <TerminalSquare className="size-4 text-primary" aria-hidden="true" />
+            <h2 className="text-[13.5px] font-semibold tracking-tight">运行环境依赖</h2>
+            <Badge className="font-tabular">{detail.externalDeps.length}</Badge>
+            <span className="ml-auto text-[11px] text-muted-foreground">
+              优先使用本机已有环境 · 不捆绑运行时
+            </span>
+          </div>
+          <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
+            应用不会把 Python / Node 等运行时打进便携包，也不会自动安装或修改系统 PATH：只查找本机已安装的依赖（包括旧版目录{" "}
+            <code className="rounded bg-muted px-1 font-mono">_deps/</code>），缺失时给出官方安装方式。
+          </p>
+          {detail.externalDeps.length === 0 ? (
+            <div className="flex items-center gap-2 rounded-xl border border-dashed border-border bg-background/35 px-4 py-3 text-xs text-muted-foreground">
+              <CheckCircle2 className="size-3.5 text-success" aria-hidden="true" />
+              未检测到该技能需要额外运行环境依赖。
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {detail.externalDeps.map((dep) => (
+                <ExternalDependencyRow key={`${dep.kind}-${dep.name}`} dep={dep} />
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-2xl border border-border/85 bg-card p-5 shadow-sm">
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <GitBranch className="size-4 text-primary" aria-hidden="true" />
+            <h2 className="text-[13.5px] font-semibold tracking-tight">来源与更新</h2>
+            {update && (
+              <Badge
+                tone={
+                  update.status === "update_available"
+                    ? "warning"
+                    : update.status === "up_to_date"
+                      ? "success"
+                      : update.status === "error"
+                        ? "danger"
+                        : "neutral"
+                }
+              >
+                {UPDATE_STATUS_LABEL[update.status] ?? update.status}
+              </Badge>
+            )}
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="sm"
+                loading={checkBusy}
+                disabled={!hasSource || checkBusy}
+                onClick={() => void checkSkillUpdate(pack.slug)}
+              >
+                <RefreshCw className="size-3.5" aria-hidden="true" />
+                检查更新
+              </Button>
+              {update?.status === "update_available" && (
+                <Button size="sm" loading={updateBusy} onClick={askUpdateSkill}>
+                  <ArrowUpCircle className="size-3.5" aria-hidden="true" />
+                  更新到最新
+                </Button>
+              )}
+            </div>
+          </div>
+          {hasSource ? (
+            <div className="space-y-2 text-[12.5px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-muted-foreground">来源仓库：</span>
+                <button
+                  type="button"
+                  onClick={() => pack.url && openExternal(pack.url)}
+                  className="inline-flex items-center gap-1 font-mono text-[12px] text-primary underline-offset-2 hover:underline"
+                >
+                  {pack.owner}/{pack.repoSlug}
+                  <ExternalLink className="size-3" aria-hidden="true" />
+                </button>
+                <Badge tone="outline" className="font-mono">
+                  分支 {pack.branch || "默认"}
+                </Badge>
+                {pack.subpath && (
+                  <Badge tone="outline" className="font-mono">
+                    子目录 {pack.subpath}
+                  </Badge>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
+                <span>
+                  本地版本：
+                  <span className="font-mono text-foreground">{pack.version || "未标注"}</span>
+                </span>
+                {update?.checkedAt && <span>最近检查：{update.checkedAt}</span>}
+                {update?.remoteSha && (
+                  <span>
+                    远端提交：<span className="font-mono">{update.remoteSha.slice(0, 7)}</span>
+                  </span>
+                )}
+              </div>
+              {update?.message && (
+                <div
+                  className={cn(
+                    "rounded-lg border px-3 py-2 text-[12px] leading-relaxed",
+                    update.status === "update_available"
+                      ? "border-warning/30 bg-warning-bg text-warning"
+                      : update.status === "error"
+                        ? "border-destructive/25 bg-risk-high-bg text-risk-high"
+                        : "border-border/70 bg-muted/40 text-muted-foreground",
+                  )}
+                >
+                  {update.message}
+                </div>
+              )}
+              {!update && (
+                <div className="text-[11.5px] leading-relaxed text-muted-foreground">
+                  点击「检查更新」会通过 GitHub 提交订阅探测 {pack.owner}/{pack.repoSlug} 的最新提交；首次检查只记录远端基线，再次检查才判断更新。更新前会把旧目录备份到 workspace/_archive/pack-backups/。
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-dashed border-border bg-background/35 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
+              该技能没有登记 GitHub 来源仓库（可能是本地导入或旧版元数据缺失来源），无法在线检查更新。
+              <button
+                type="button"
+                onClick={openImport}
+                className="ml-2 text-primary underline-offset-2 hover:underline"
+              >
+                安装本地技能
+              </button>
             </div>
           )}
         </section>

@@ -4,7 +4,7 @@
 
 ## 开发环境
 
-- Windows 10/11 x64（V1.0.0 官方支持平台）
+- Windows 10/11 x64（V1.1.0 官方支持平台）
 - Node.js ≥ 20（开发使用 24，CI 使用 22）
 - Rust stable（推荐 MSVC 工具链；Tauri 2 在 Windows 上需要 WebView2 运行时）
 - 可选：Visual Studio Build Tools 的「使用 C++ 的桌面开发」工作负载

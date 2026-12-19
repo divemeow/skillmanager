@@ -11,14 +11,19 @@ describe("app store golden paths (mock backend)", () => {
     localStorage.clear();
   });
 
-  it("initializes, loads cached list and selects the first pack for the detail pane", async () => {
+  it("initializes with prefs, target bar selection and selects the first skill", async () => {
     const store = await freshStore();
     await store.getState().init();
     const state = store.getState();
     expect(state.booted).toBe(true);
     expect(state.bootError).toBeNull();
     expect(state.workspace?.configured).toBe(true);
-    expect(state.stats.packs).toBe(520);
+    expect(state.dataDir).toContain("SkillManager");
+    expect(state.stats.skills).toBe(520);
+    expect(state.prefs?.visibleAgents).not.toContain("kimi");
+    expect(state.prefs?.selectedAgents).toEqual(["workbuddy"]);
+    expect(state.prefs?.autoCheckUpdates).toBe(false);
+    expect(state.prefs?.autoUpdateDownload).toBe(false);
     expect(state.packs.length).toBeGreaterThanOrEqual(500);
     expect(state.selectedSlug).toBeTruthy();
     expect(state.detail?.pack.slug).toBe(state.selectedSlug);
@@ -26,21 +31,26 @@ describe("app store golden paths (mock backend)", () => {
     expect(state.doc).toBeNull();
   });
 
-  it("toggles a pack for the current agent and updates list, counts and detail locally", async () => {
+  it("mounts a skill to all selected targets at once and unmounts from all of them", async () => {
     const store = await freshStore();
     await store.getState().init();
-    const state = store.getState();
-    const agentId = state.agentId;
-    const beforeCount = state.agents.find((a) => a.id === agentId)?.count ?? 0;
+    await store.getState().setSelectedAgentIds(["workbuddy", "claude"]);
+    expect(store.getState().prefs?.selectedAgents).toEqual(["workbuddy", "claude"]);
+
     const slug = "security-best-practices";
     await store.getState().selectPack(slug);
+    const beforeWorkbuddy = store.getState().agents.find((a) => a.id === "workbuddy")?.count ?? 0;
+    const beforeClaude = store.getState().agents.find((a) => a.id === "claude")?.count ?? 0;
 
     await store.getState().togglePack(slug, true);
     let next = store.getState();
-    expect(next.packs.find((p) => p.slug === slug)?.enabled).toBe(true);
-    expect(next.agents.find((a) => a.id === agentId)?.count).toBe(beforeCount + 1);
-    expect(next.stats.mountedCurrent).toBe(beforeCount + 1);
-    expect(next.detail?.agents.find((a) => a.id === agentId)?.enabled).toBe(true);
+    const item = next.packs.find((p) => p.slug === slug);
+    expect(item?.enabled).toBe(true);
+    expect(item?.mountedAgents).toEqual(expect.arrayContaining(["workbuddy", "claude"]));
+    expect(next.agents.find((a) => a.id === "workbuddy")?.count).toBe(beforeWorkbuddy + 1);
+    expect(next.agents.find((a) => a.id === "claude")?.count).toBe(beforeClaude + 1);
+    expect(next.detail?.agents.find((a) => a.id === "workbuddy")?.enabled).toBe(true);
+    expect(next.detail?.agents.find((a) => a.id === "claude")?.enabled).toBe(true);
     expect(next.pending).toEqual({});
     expect(next.toasts.at(-1)).toMatchObject({ kind: "success" });
     expect(next.toasts.at(-1)?.title).toContain("已挂载");
@@ -48,23 +58,62 @@ describe("app store golden paths (mock backend)", () => {
     await store.getState().togglePack(slug, false);
     next = store.getState();
     expect(next.packs.find((p) => p.slug === slug)?.enabled).toBe(false);
-    expect(next.agents.find((a) => a.id === agentId)?.count).toBe(beforeCount);
+    expect(next.agents.find((a) => a.id === "workbuddy")?.count).toBe(beforeWorkbuddy);
+    expect(next.agents.find((a) => a.id === "claude")?.count).toBe(beforeClaude);
     expect(next.toasts.at(-1)).toMatchObject({ kind: "info" });
   });
 
-  it("enables hard dependencies together and reports them in the toast and addedPacks", async () => {
+  it("reports partial mounts and finishes mounting remaining selected targets", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    const slug = "security-best-practices";
+    await store.getState().togglePack(slug, true);
+    expect(store.getState().packs.find((p) => p.slug === slug)?.mountedAgents).toContain("workbuddy");
+
+    await store.getState().setSelectedAgentIds(["workbuddy", "claude"]);
+    let item = store.getState().packs.find((p) => p.slug === slug);
+    expect(item?.enabled).toBe(false);
+    expect(item?.mountedAgents).toEqual(["workbuddy"]);
+
+    await store.getState().togglePack(slug, true);
+    item = store.getState().packs.find((p) => p.slug === slug);
+    expect(item?.enabled).toBe(true);
+    expect(item?.mountedAgents).toEqual(expect.arrayContaining(["workbuddy", "claude"]));
+  });
+
+  it("skips mounting when the target already has a same-name skill and opens the duplicate dialog", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    await store.getState().setSelectedAgentIds(["claude"]);
+    const beforeClaude = store.getState().agents.find((a) => a.id === "claude")?.count ?? 0;
+    await store.getState().selectPack("docx");
+    await store.getState().togglePack("docx", true);
+
+    const next = store.getState();
+    expect(next.duplicateDialog?.length).toBe(1);
+    expect(next.duplicateDialog?.[0]).toMatchObject({
+      agentId: "claude",
+      slug: "docx",
+      existingKind: "existing",
+      reason: "existing_conflict",
+    });
+    expect(next.packs.find((p) => p.slug === "docx")?.mountedAgents).not.toContain("claude");
+    expect(next.agents.find((a) => a.id === "claude")?.count).toBe(beforeClaude);
+    next.closeDuplicateDialog();
+    expect(store.getState().duplicateDialog).toBeNull();
+  });
+
+  it("enables hard dependencies together and reports them in the toast", async () => {
     const store = await freshStore();
     await store.getState().init();
     await store.getState().togglePack("grill-me", true);
     const next = store.getState();
-    const companion = next.packs.find((p) => p.slug === "_companions");
-    const grill = next.packs.find((p) => p.slug === "grill-me");
-    expect(companion?.enabled).toBe(true);
-    expect(grill?.enabled).toBe(true);
+    expect(next.packs.find((p) => p.slug === "_companions")?.enabled).toBe(true);
+    expect(next.packs.find((p) => p.slug === "grill-me")?.enabled).toBe(true);
     expect(next.toasts.at(-1)?.message).toContain("同伴技能");
   });
 
-  it("loads structured SKILL.md lazily and switches selected skill", async () => {
+  it("loads structured SKILL.md lazily and switches selected sub-skill", async () => {
     const store = await freshStore();
     await store.getState().init();
     await store.getState().selectPack("docx");
@@ -97,7 +146,7 @@ describe("app store golden paths (mock backend)", () => {
     expect(store.getState().toasts.at(-1)).toMatchObject({ kind: "error", title: "保存失败" });
   });
 
-  it("filters by query, status and category with debounced search", async () => {
+  it("filters by query, status and new category names with debounced search", async () => {
     const store = await freshStore();
     await store.getState().init();
     store.getState().setQuery("pdf");
@@ -116,10 +165,101 @@ describe("app store golden paths (mock backend)", () => {
     await store.getState().setFilter("risk");
     expect(store.getState().packs.every((p) => p.riskLevel !== "none")).toBe(true);
     await store.getState().setFilter("all");
-    await store.getState().setCategory("文档与办公");
-    expect(store.getState().packs.every((p) => p.category === "文档与办公")).toBe(true);
-    expect(store.getState().category).toBe("文档与办公");
-    await store.getState().setCategory("文档与办公");
+    await store.getState().setCategory("文档办公");
+    expect(store.getState().packs.every((p) => p.category === "文档办公")).toBe(true);
+    expect(store.getState().category).toBe("文档办公");
+    await store.getState().setCategory("文档办公");
     expect(store.getState().category).toBeNull();
+  });
+
+  it("edits skill profile (category, tags, dependencies) and marks it manual", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    await store.getState().selectPack("humanizer-zh");
+    const ok = await store.getState().updateSkillProfile({
+      slug: "humanizer-zh",
+      category: "营销增长",
+      suitableAgents: ["doubao", "通用"],
+      suitableModels: ["deepseek"],
+      dependencies: [{ slug: "docx", kind: "soft", reason: "导出 Word" }],
+    });
+    expect(ok).toBe(true);
+    const detail = store.getState().detail;
+    expect(detail?.pack.category).toBe("营销增长");
+    expect(detail?.pack.categorySource).toBe("manual");
+    expect(detail?.pack.profileSource).toBe("manual");
+    expect(detail?.pack.suitableModels).toEqual(["deepseek"]);
+    expect(detail?.dependencies).toHaveLength(1);
+    expect(detail?.dependencies[0]).toMatchObject({ slug: "docx", kind: "soft", source: "manual" });
+  });
+
+  it("installs a local skill with empty summary and selects it", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    const ok = await store.getState().installSkill({ kind: "folder", path: "D:\\Skills\\my-local-skill" });
+    expect(ok).toBe(true);
+    const next = store.getState();
+    expect(next.selectedSlug).toBe("my-local-skill");
+    expect(next.detail?.pack.summary).toBe("");
+    expect(next.detail?.pack.summarySource).toBe("");
+    expect(next.toasts.at(-1)?.title).toContain("已安装技能");
+
+    const again = await store.getState().installSkill({ kind: "folder", path: "D:\\Skills\\my-local-skill" });
+    expect(again).toBe(false);
+    expect(store.getState().toasts.at(-1)?.title).toBe("安装技能失败");
+  });
+
+  it("persists prefs and validates the update repository format", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    expect(await store.getState().updatePrefs({ autoCheckUpdates: true, autoCheckIntervalDays: 7 })).toBe(true);
+    expect(store.getState().prefs?.autoCheckUpdates).toBe(true);
+    expect(store.getState().prefs?.autoCheckIntervalDays).toBe(7);
+
+    expect(await store.getState().updatePrefs({ updateRepo: "not a repo" })).toBe(false);
+    expect(store.getState().toasts.at(-1)).toMatchObject({ kind: "error", title: "保存设置失败" });
+
+    // Hiding an agent that is currently selected keeps at least one selected target.
+    expect(
+      await store.getState().updatePrefs({
+        visibleAgents: ["claude", "workbuddy"],
+        selectedAgents: ["workbuddy"],
+      }),
+    ).toBe(true);
+    expect(store.getState().prefs?.visibleAgents).toEqual(["claude", "workbuddy"]);
+  });
+
+  it("checks, downloads and installs app updates; auto check stays off by default", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    await store.getState().maybeAutoUpdate();
+    expect(store.getState().appUpdate).toBeNull();
+
+    await store.getState().updatePrefs({ updateRepo: "demo/update" });
+    await store.getState().checkAppUpdate();
+    const info = store.getState().appUpdate;
+    expect(info?.status).toBe("update_available");
+    expect(info?.latestVersion).toBe("1.2.0");
+
+    await store.getState().downloadAppUpdate("SkillManager_1.2.0_x64-setup.exe");
+    expect(store.getState().appUpdate?.downloadedPath).toContain("SkillManager_1.2.0_x64-setup.exe");
+    await store.getState().installAppUpdate();
+    expect(store.getState().toasts.at(-1)?.title).toContain("正在退出并安装更新");
+  });
+
+  it("checks and updates a skill from its official GitHub source", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    await store.getState().selectPack("superpowers");
+    await store.getState().checkSkillUpdate("superpowers");
+    expect(store.getState().detail?.update?.status).toBe("update_available");
+    expect(store.getState().packs.find((p) => p.slug === "superpowers")?.updateAvailable).toBe(true);
+
+    await store.getState().updateSkill("superpowers");
+    const next = store.getState();
+    expect(next.detail?.update?.status).toBe("up_to_date");
+    expect(next.packs.find((p) => p.slug === "superpowers")?.updateAvailable).toBe(false);
+    expect(next.toasts.at(-1)?.title).toContain("已更新");
+    expect(next.detail?.pack.version).toContain("@9f8e7d6");
   });
 });

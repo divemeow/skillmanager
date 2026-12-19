@@ -2,6 +2,65 @@
 
 所有重要变更记录在此文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## 1.1.0 - 2026-12-20
+
+依据 `SPEC.md §13` 的增量规格，围绕 V1.0.0 交付后的使用反馈完成产品语义、数据驻留、挂载、探查、依赖、安装/更新与工作区整理。
+
+### Added
+
+- **数据驻留安装目录**：应用数据目录默认改为 `<exe_dir>/data/`（`skillmanager.db`、`webview/`、`updates/`、`legacy-appdata/`）；主窗口在 `setup` 中用 `WebviewWindowBuilder` 编程创建并重定向 WebView2 数据目录，localStorage/缓存随安装目录保存。首次启动检测旧 `%APPDATA%\io.skillmanager.desktop` / `%LOCALAPPDATA%` 数据：先完整复制到 `data/legacy-appdata/`，再复制 DB（含 `-wal`/`-shm`）到 `data/`，成功后移除旧目录（`SKILLMANAGER_DISABLE_LEGACY_MIGRATION=1` 可禁用，测试隔离用）。
+- **SQLite schema v2 原地迁移**：`user_version=1` 的 V1.0 数据库自动升级——新增 `packs.category_source / suitable_agents / suitable_models / profile_source`、`pack_deps.source`、`pack_updates` 表；按新的 13 类体系与适用标签规则重新分类，保留原有 96 条中文概述；新增真实旧库迁移测试与验证。
+- **顶层「技能」/ 内部「子技能」**：移除「技能包」概念与 3,200+ 行扁平子技能视图；左侧只展示顶层技能，挂载改为每个顶层技能一条目录联接 `<目标目录>/<slug>` → `vault/_packs/<slug>`；`reconcile_mounts` 自动把 V1.0 子技能旧链接收敛为顶层联接并清理旧自有链接；`SKILL.md` 面板改为按目录层级折叠的**子技能树**（默认只显示第一层，文件夹显示子技能数量，支持搜索保留祖先并展开）。
+- **多目标挂载与顶栏 TargetBar**：标题栏下方新增目标栏，右侧以可多选芯片显示可见智能体（默认只显示本机目录存在的目标，如未安装 Kimi 则隐藏；至少保留 1 个选中），左侧显示挂载摘要与「探查内置技能」入口；列表开关/批量操作作用于全部所选目标，部分挂载显示琥珀色「部分 k/N」与半选状态；详情页仍列出全部 8 个目标的独立开关并标注「当前目标 / 已隐藏 / 目录待创建」。
+- **设置界面**：挂载目标显隐（「仅显示已存在目录的目标」、逐目标清空挂载）、技能库路径与切换、只读数据目录及迁移说明、外观主题、按新规则重新分类全部技能、批量扫描技能更新（进度事件）、应用更新；偏好持久化到 `meta.prefs`（`visible_agents`、`selected_agents`、`theme`、`auto_check_updates`、`auto_check_interval_days`、`auto_update_download`、`update_repo`）。
+- **只读探查与内置/重复检测**：`probe_agents` / `get_probed_skill_document` 只读列出并查看各智能体内置（如 Codex `.system/**`）、插件缓存（Claude/ZCode）、已有目录（含 WorkBuddy connectors）与 `managed` 链接；读取路径 canonicalize + 允许根前缀校验、1 MiB 上限；无任何修改/删除命令。挂载前对每个目标检测同名内置/已有技能：规范化 SKILL.md SHA-256 一致 → `*_identical`，同名内容不同 → `*_conflict`，跳过不建链并弹出只读信息对话框；依赖被内置满足视为已满足。
+- **运行环境依赖探测与官方安装指引**：移植 V0.1.8 `EXT` 注册表并补全官方链接；探测 `bin`（PATH/PATHEXT、`_deps/{bin,node,npm,python/Scripts,tex/bin/windows}`、`%APPDATA%/npm`、`~/.bun/bin`）、`pip`（多 Python 解释器，含 `<workspace>/_deps/runtime/python.exe`，`importlib.metadata` 查询，60s 缓存）、`py`、`browser`、`acct`；正文 `pip/npm install` 作为「文中提及」；详情卡片显示「已具备 / 未找到 / 需配置」、复制安装命令、打开官方安装页。不捆绑、不自动安装、不修改系统环境。
+- **13 类分类体系与可编辑资料**：新分类（文档办公/科研学术/软件开发/前端设计/图表可视化/视频媒体/浏览器自动化/搜索调研/写作内容/营销增长/云与安全/效率方法/综合合集）含 96 个既有 slug 显式映射 + 关键词规则；自动检测适用智能体/模型标签；`update_skill_profile` 支持编辑分类、标签与依赖（硬/软、原因），手动保存后扫描不覆盖；`reclassify_all`。
+- **AI 辅助提示词（仅剪贴板）**：概览提供「复制 AI 补全提示词」（技能名、描述、子技能摘要、≤6000 字 SKILL.md 片段，要求输出中文概述/分类/适用标签/依赖 JSON），安全面板提供「复制 AI 安全复核提示词」（规则发现脱敏摘录 + 脚本清单 + 复核要求）；不内置 API Key、不自动发送内容。
+- **安装技能（文件夹 / ZIP）**：`install_skill` 在 `vault/_staging` 准备后原子 `rename` 到 `vault/_packs/<slug>`；ZIP 只读解析拒绝绝对路径/`..`/盘符（zip-slip），限制 ≤200MB / ≤20,000 文件并跳过 `.git`、`node_modules`、`__MACOSX`、`.DS_Store`；同名冲突 `CONFLICT` 不覆盖；新技能默认空中文概述并可指定名称/分类；配套安装对话框。
+- **技能更新（官方来源）**：`pack_updates` + `check_skill_update`（GitHub `commits/<branch>.atom` 解析最新 SHA，支持 main/master 回退，8s 超时）、`update_skill`（codeload zip 校验后备份到 `<workspace>/_archive/pack-backups/<slug>-<时间戳>/` 再替换并重扫，失败回滚）、`scan_skill_updates` 后台批量探测与进度/完成事件；详情「来源与更新」卡片与设置页批量扫描入口，列表行「可更新」徽章。
+- **应用自更新（GitHub Releases，默认关闭）**：设置中配置 `owner/repo`；自动检查默认 **关**、自动下载默认 **关**，间隔可选每次启动/1/3/7/14/30 天；前端在 UI 就绪空闲 5 秒后调用 `maybe_auto_update`，绝不阻塞启动，网络失败静默记录；`check_app_update` 解析 `releases/latest` 并用语义化版本比较；`download_app_update` 只允许 https 白名单域名（github.com / objects.githubusercontent.com / api.github.com）、安全文件名与 ≤300MB，保存到 `data/updates/`；`install_app_update` 仅接受该目录内 `.exe`，确认后启动隐藏 PowerShell 助手等待 PID 退出并 `/S /D=<exe_dir>` 安装，保留 `data/`；`.zip` 仅提示手动解压。
+
+### Changed
+
+- 版本号三处升级为 `1.1.0`；`bootstrap` 返回 `{ version, workspace, dataDir, agents, prefs, stats: { skills, subSkills, mountedSelected, riskSkills }, categories, scan }`；`list_packs` / `get_pack_detail` / 挂载命令改为 `agent_ids` 多选语义；`ToggleResult` 增加 `skipped`。
+- 便携版保持散文件目录形态（`skillmanager.exe` + 可选 `WebView2Loader.dll` + `README-PORTABLE.txt`），明确非自解压，每次启动不再解压；`README-PORTABLE.txt` 与 README 说明数据位于 `data/`、推荐 NSIS 安装器。
+- 演练/脚本文档同步：`e2e-real.mjs` 改为把 exe 复制到隔离安装目录且不设置 `SKILLMANAGER_DATA_DIR`（验证默认 `<exe_dir>/data`），并验证多选挂载单顶层联接、Claude 已有同名 / Codex 内置跳过、探测 Codex `.system`、`python-docx` 已具备、子技能树默认折叠（3 个第一层节点）、设置页数据目录与显隐开关；`bench-ui.mjs` 改为检查子技能树默认折叠；`measure-startup.mjs` 默认禁用旧 AppData 迁移避免误动开发者数据；`verify-release.mjs` 按版本匹配安装器；`check-bundle.mjs` 检查 5 个懒加载 chunk。
+- 工作目录整理：旧版 `SkillManager_V0.1.8/`、`历史版本/`、`启动.bat`、`当前版本.md`、`变更记录.md` 移入 `_archive/legacy-v0.1.8/`；`vault/_packs/*.bak` 移入 `_archive/vault-backups/`；`_archive/README.md` 说明来源与回退/删除方式；`legacy.rs` 仍可从 `_archive/legacy-v0.1.8/SkillManager_V*/` 只读导入旧元数据；`.gitignore` 增加 `/_archive/`。
+
+### Fixed
+
+- 旧 V1.0 数据误放 `%APPDATA%` 的设计问题：现在全部生成物随安装目录保存，并提供一次性安全迁移与完整备份。
+- 修复开发中发现的 schema 初始化顺序缺陷：`init_schema` 曾在 `migrate_schema` 之前写入 `user_version=2`，导致已存在的 V1 库跳过补列；已调整顺序并新增按 V1 建表的回归测试。
+- 去除顶层「技能包」概念与按子技能逐个建链的冗余联接；旧子技能链接自动迁移清理。
+- 修复分类体系老旧不准确问题，96 个既有技能全部进入新 13 类体系。
+
+### Security
+
+- 探查严格只读（无修改/删除内置技能命令，读取路径前缀校验）；挂载前重复检测不覆盖真实目录或内置技能。
+- ZIP 安装防 zip-slip，限制解压体积/文件数并跳过敏感目录；技能更新先备份后替换，失败回滚。
+- 应用自更新下载 URL 白名单、安全文件名、体积上限；自动安装只接受 `data/updates/` 内 `.exe` 并先经自定义确认对话框。
+- 依赖探测仅执行本机 Python 版本/包元数据查询，不安装依赖、不改 PATH/注册表；AI 提示词只写剪贴板，不内置密钥、不上传技能内容。
+- 运行时无本地监听端口；无 `.bat` 启动链路；继续不执行任何技能脚本。
+
+### Verification（2026-12-20，本机 Windows 11 Pro x64）
+
+- 前端：`npm run verify:web` 全绿 —— lint 0 警告、typecheck 0 错误、Vitest **30/30**、首屏 JS **167.2 KiB（171,217 bytes gzip）**（预算 256,000）、5 个懒加载 chunk（`SkillDocPanel`、`SecurityPanel`、`SettingsDialog`、`ProbePanel`、`ImportSkillDialog`）、生产包无 Mock、`NO_BAT_LAUNCH_CHAIN`。
+- Rust：`cargo fmt --check` 通过；`cargo clippy --all-targets -- -D warnings` 0 告警；`cargo test` **66 passed / 0 failed / 2 ignored**（新增 v1→v2 迁移、单目录挂载/旧链接清理、重复与内置跳过、依赖探测 `_deps` 路径与缺失、分类器、资料/依赖编辑、zip-slip 拒绝、多目标批量、prefs、AppData 迁移、版本比较/资产选择等测试）。
+- 扫描基准：合成 500 技能全量 **295 ms**、无变化增量 **227 ms**；真实库 96 技能 / 3,257 子技能全量 **2,412 ms**、无变化增量 **678 ms**（≤800 ms）。
+- 冷启动（缓存态，默认 `<exe_dir>/data`，5 次）：`ready_ms` 中位数 **511.5 ms**、最大 517.5 ms、墙钟中位数 538.6 ms（预算 ≤800 ms）。
+- UI 基准：挂载行数峰值 **22**（≤40；折叠子技能树 1 行）；520 行连续滚动平均 **59.0 fps**（≥55），p95 帧间隔 16.8 ms，>100 ms 长任务 0。
+- 发布与 E2E：`skillmanager.exe` 11,992,064 bytes；NSIS 安装器 `SkillManager_1.1.0_x64-setup.exe` 6,090,102 bytes；便携 zip `SkillManager_1.1.0_x64-portable.zip` 5,385,733 bytes（exe + WebView2Loader.dll + README-PORTABLE.txt）；`verify:release` 输出 `RELEASE_CHAIN_OK version=1.1.0`。真实 exe 经 WebView2 CDP 完成 **release exe、便携 zip 散文件目录、NSIS 静默安装目录**三轮 E2E（`E2E_REAL_OK`：`<exe_dir>/data`、多选挂载单顶层联接往返、Claude 同名已有与 Codex 内置跳过、探查 Codex `.system` 只读、`python-docx` 已具备、子技能树默认折叠、设置页显隐与数据目录、README 新截图）。另以本机真实 V1 旧库副本模拟迁移：`user_version` 1→2、96 条概述保留、全部迁入 13 类新体系。
+
+### Known limitations
+
+- V1.1.0 安装包未签名，Windows SmartScreen 可能提示未知发布者。
+- 自动更新依赖 GitHub Releases 的网络可达性；被限流（HTTP 403/429）或离线时显示可读错误/静默跳过，不影响本地功能。
+- 应用自更新自动安装仅支持 `.exe` 安装包；`.zip` 资产需手动解压（散文件或覆盖 exe，保留 `data/`）。
+- 技能来源更新基于分支最新提交（非版本标签对比）；没有登记 `owner/repo` 的本地导入技能无法在线检查更新。
+- 运行环境探测依赖本机解释器/子进程输出，极慢或被安全软件拦截时可能返回「未找到」；只给官方指引，不自动安装。
+- 启发式安全审计仍可能误报/漏报；不会解析或执行技能脚本。
+
 ## 1.0.0 - 2026-12-19
 
 V1.0.0 是架构级重写：从「`启动.bat` + Python 本地 HTTP 服务 + 默认浏览器」迁移为 **Tauri 2 + React 19 + Rust + SQLite** 的原生桌面应用。依据 [`DIAGNOSIS.md`](DIAGNOSIS.md) 与 [`SPEC.md`](SPEC.md) 实施。

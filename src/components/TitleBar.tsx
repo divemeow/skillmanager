@@ -1,35 +1,20 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  Check,
-  ChevronDown,
   FolderOpen,
   Minus,
-  Monitor,
-  Moon,
+  PackagePlus,
   RefreshCw,
+  Settings,
   Square,
-  Sun,
   X,
 } from "lucide-react";
 
 import { isTauriRuntime } from "@/lib/api";
-import type { ThemePref } from "@/lib/types";
 import { cn, formatNumber } from "@/lib/utils";
 import { pendingKey, useAppStore } from "@/store/useAppStore";
 
 import { BrandMark } from "./BrandMark";
-import {
-  Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  Spinner,
-  Tip,
-  TooltipProvider,
-} from "./ui/primitives";
+import { Button, Spinner, Tip, TooltipProvider } from "./ui/primitives";
 
 const SOURCE_LABEL: Record<string, string> = {
   env: "环境变量 SKILLMANAGER_HOME",
@@ -40,27 +25,23 @@ const SOURCE_LABEL: Record<string, string> = {
   mock: "浏览器预览 Mock 数据",
 };
 
-const THEME_OPTIONS: Array<{ value: ThemePref; label: string; icon: typeof Sun }> = [
-  { value: "system", label: "跟随系统", icon: Monitor },
-  { value: "light", label: "浅色", icon: Sun },
-  { value: "dark", label: "深色", icon: Moon },
-];
-
 export function TitleBar() {
   const workspace = useAppStore((s) => s.workspace);
+  const dataDir = useAppStore((s) => s.dataDir);
   const version = useAppStore((s) => s.version);
   const scan = useAppStore((s) => s.scan);
   const stats = useAppStore((s) => s.stats);
   const pending = useAppStore((s) => s.pending);
-  const theme = useAppStore((s) => s.theme);
-  const setTheme = useAppStore((s) => s.setTheme);
+  const appUpdate = useAppStore((s) => s.appUpdate);
   const rescan = useAppStore((s) => s.rescan);
+  const openImport = useAppStore((s) => s.openImport);
+  const openSettings = useAppStore((s) => s.openSettings);
 
   const scanning = scan.state === "scanning";
   const rescanPending = Boolean(pending[pendingKey("rescan")]);
   const root = workspace?.root ?? "";
   const rootName = root.split(/[\\/]/).filter(Boolean).pop() ?? "未连接";
-  const activeTheme = THEME_OPTIONS.find((t) => t.value === theme) ?? THEME_OPTIONS[0];
+  const hasUpdate = appUpdate?.status === "update_available";
 
   const handleMinimize = () => {
     if (isTauriRuntime()) void getCurrentWindow().minimize();
@@ -97,23 +78,30 @@ export function TitleBar() {
 
         <Tip
           label={
-            workspace?.configured
-              ? `${workspace.root}\n来源：${SOURCE_LABEL[workspace.source ?? ""] ?? workspace.source ?? "未知"}`
-              : workspace?.error ?? "尚未选择包含 vault/_packs 的目录"
+            workspace?.configured ? (
+              <span className="block whitespace-pre-line">
+                {`技能库：${workspace.root}\n来源：${SOURCE_LABEL[workspace.source ?? ""] ?? workspace.source ?? "未知"}\n数据目录：${dataDir || "—"}`}
+              </span>
+            ) : (
+              workspace?.error ?? "尚未选择包含 vault/_packs 的目录"
+            )
           }
           side="bottom"
         >
           <div
             data-tauri-drag-region
-            className="flex min-w-0 max-w-[340px] items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground"
+            className="flex min-w-0 max-w-[380px] items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground"
           >
             <FolderOpen className="size-3.5 shrink-0 text-primary/80" aria-hidden="true" />
             <span data-tauri-drag-region className="truncate font-medium text-foreground/85">
               {rootName}
             </span>
             {workspace?.configured && (
-              <span data-tauri-drag-region className="hidden shrink-0 font-tabular text-[11px] text-muted-foreground xl:inline">
-                {formatNumber(stats.packs)} 包 · {formatNumber(stats.skills)} 技能
+              <span
+                data-tauri-drag-region
+                className="hidden shrink-0 font-tabular text-[11px] text-muted-foreground xl:inline"
+              >
+                {formatNumber(stats.skills)} 技能 · {formatNumber(stats.subSkills)} 子技能
               </span>
             )}
           </div>
@@ -130,7 +118,7 @@ export function TitleBar() {
                   : scanning
                     ? `正在${scan.mode === "full" ? "全量" : "增量"}扫描 ${scan.done}/${scan.total}${scan.current ? ` · ${scan.current}` : ""}`
                     : scan.lastScanAt
-                      ? `最近扫描：${scan.lastScanAt}${scan.updatedPacks != null ? ` · 更新 ${scan.updatedPacks} 个包` : ""}${scan.durationMs != null ? ` · ${scan.durationMs} ms` : ""}`
+                      ? `最近扫描：${scan.lastScanAt}${scan.updatedPacks != null ? ` · 更新 ${scan.updatedPacks} 个技能` : ""}${scan.durationMs != null ? ` · ${scan.durationMs} ms` : ""}`
                       : "尚未扫描"
               }
               side="bottom"
@@ -170,44 +158,53 @@ export function TitleBar() {
           )}
 
           {workspace?.configured && (
-            <Tip label="后台全量重扫 vault/_packs；不阻塞界面" side="bottom">
+            <>
+              <Tip label="后台全量重扫 vault/_packs；不阻塞界面" side="bottom">
+                <Button
+                  variant="ghost"
+                  size="iconSm"
+                  aria-label="重新扫描技能库"
+                  onClick={() => void rescan()}
+                  disabled={scanning || rescanPending}
+                >
+                  <RefreshCw
+                    className={cn("size-3.5", (scanning || rescanPending) && "animate-spin")}
+                    aria-hidden="true"
+                  />
+                </Button>
+              </Tip>
               <Button
-                variant="ghost"
-                size="iconSm"
-                aria-label="重新扫描技能库"
-                onClick={() => void rescan()}
-                disabled={scanning || rescanPending}
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1.5 px-2.5 text-xs"
+                onClick={openImport}
               >
-                <RefreshCw
-                  className={cn("size-3.5", (scanning || rescanPending) && "animate-spin")}
-                  aria-hidden="true"
-                />
+                <PackagePlus className="size-3.5" aria-hidden="true" />
+                安装技能
               </Button>
-            </Tip>
+            </>
           )}
 
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="sm" className="gap-1 px-2 text-xs" aria-label="切换主题">
-                <activeTheme.icon className="size-3.5" aria-hidden="true" />
-                <ChevronDown className="size-3 opacity-60" aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuLabel>外观主题</DropdownMenuLabel>
-              {THEME_OPTIONS.map((option) => (
-                <DropdownMenuItem key={option.value} onSelect={() => setTheme(option.value)}>
-                  <option.icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  <span className="flex-1">{option.label}</span>
-                  {theme === option.value && <Check className="size-3.5 text-primary" aria-hidden="true" />}
-                </DropdownMenuItem>
-              ))}
-              <DropdownMenuSeparator />
-              <div className="px-2.5 py-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                偏好仅保存在本机，不涉及任何敏感数据。
-              </div>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <Tip
+            label={hasUpdate ? `发现新版本 v${appUpdate?.latestVersion}，点击查看设置` : "设置"}
+            side="bottom"
+          >
+            <Button
+              variant="ghost"
+              size="iconSm"
+              aria-label="打开设置"
+              className="relative"
+              onClick={() => void openSettings()}
+            >
+              <Settings className="size-4" aria-hidden="true" />
+              {hasUpdate && (
+                <span
+                  className="absolute right-0.5 top-0.5 size-2 rounded-full bg-primary ring-2 ring-[var(--titlebar)]"
+                  aria-label="有可用更新"
+                />
+              )}
+            </Button>
+          </Tip>
 
           <div className="mx-1 h-4 w-px bg-border" />
 

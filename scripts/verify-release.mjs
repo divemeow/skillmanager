@@ -18,8 +18,8 @@ if (cargoVersion !== expectedVersion) {
 if (tauriVersion !== expectedVersion) {
   errors.push(`tauri.conf.json 版本 ${tauriVersion} != package.json ${expectedVersion}`);
 }
-if (!/^1\.0\.0$/.test(expectedVersion)) {
-  errors.push(`V1.0.0 发布版本号应为 1.0.0，当前为 ${expectedVersion}`);
+if (!/^1\.1\.0$/.test(expectedVersion)) {
+  errors.push(`V1.1.0 发布版本号应为 1.1.0，当前为 ${expectedVersion}`);
 }
 
 if (Array.isArray(tauriConf.bundle?.externalBin) && tauriConf.bundle.externalBin.length > 0) {
@@ -44,15 +44,17 @@ const bundleDir = path.join(root, "src-tauri", "target", "release", "bundle");
 const findInstaller = (dir) => {
   if (!fs.existsSync(dir)) return null;
   const stack = [dir];
+  const found = [];
   while (stack.length) {
     const current = stack.pop();
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name);
       if (entry.isDirectory()) stack.push(full);
-      else if (/setup\.exe$/i.test(entry.name) || /\.msi$/i.test(entry.name)) return full;
+      else if (/setup\.exe$/i.test(entry.name) || /\.msi$/i.test(entry.name)) found.push(full);
     }
   }
-  return null;
+  const versionPattern = new RegExp(`SkillManager_${expectedVersion.replace(/\./g, "\\.")}_.*(setup\\.exe|msi)$`, "i");
+  return found.find((file) => versionPattern.test(path.basename(file))) ?? found[0] ?? null;
 };
 const installer = findInstaller(bundleDir);
 

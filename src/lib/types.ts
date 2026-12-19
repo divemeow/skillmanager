@@ -1,6 +1,5 @@
 export type RiskLevel = "none" | "low" | "medium" | "high" | "critical";
 export type Severity = "critical" | "high" | "medium" | "low" | "info";
-export type ViewMode = "packs" | "skills";
 export type FilterMode = "all" | "enabled" | "risk";
 export type DetailTab = "overview" | "doc" | "security";
 export type ThemePref = "light" | "dark" | "system";
@@ -27,11 +26,22 @@ export interface AgentInfo {
   count: number;
 }
 
+export interface Prefs {
+  visibleAgents: string[];
+  selectedAgents: string[];
+  theme: ThemePref | string;
+  autoCheckUpdates: boolean;
+  autoCheckIntervalDays: number;
+  autoUpdateDownload: boolean;
+  updateRepo: string;
+  lastUpdateCheckAt?: string | null;
+}
+
 export interface Stats {
-  packs: number;
   skills: number;
-  mountedCurrent: number;
-  riskPacks: number;
+  subSkills: number;
+  mountedSelected: number;
+  riskSkills: number;
 }
 
 export interface CategoryCount {
@@ -54,7 +64,9 @@ export interface ScanStatus {
 export interface Bootstrap {
   version: string;
   workspace: WorkspaceState;
+  dataDir: string;
   agents: AgentInfo[];
+  prefs: Prefs;
   stats: Stats;
   categories: CategoryCount[];
   scan: ScanStatus;
@@ -64,12 +76,12 @@ export interface ListQuery {
   query: string;
   filter: FilterMode;
   category: string | null;
-  agentId: string;
+  agentIds: string[];
 }
 
 export interface PackDetailInput {
   slug: string;
-  agentId: string;
+  agentIds: string[];
 }
 
 export interface SkillDocInput {
@@ -78,13 +90,13 @@ export interface SkillDocInput {
 
 export interface ToggleInput {
   packSlug: string;
-  agentId: string;
+  agentIds: string[];
   enabled: boolean;
 }
 
 export interface BatchInput {
   packs: string[];
-  agentId: string;
+  agentIds: string[];
   enabled: boolean;
 }
 
@@ -113,6 +125,7 @@ export interface PackListItem {
   kind: string;
   category: string;
   summary: string;
+  summarySource: string;
   skillCount: number;
   version: string;
   license: string;
@@ -120,6 +133,9 @@ export interface PackListItem {
   riskScore: number;
   mountedAgents: string[];
   enabled: boolean;
+  updateAvailable: boolean;
+  suitableAgents: string[];
+  suitableModels: string[];
 }
 
 export interface PackListResponse {
@@ -174,6 +190,10 @@ export interface PackDetailPack {
   riskLevel: RiskLevel;
   riskScore: number;
   scannedAt: string | null;
+  suitableAgents: string[];
+  suitableModels: string[];
+  categorySource: string;
+  profileSource: string;
 }
 
 export interface PackAgentState {
@@ -182,6 +202,7 @@ export interface PackAgentState {
   path: string;
   exists: boolean;
   enabled: boolean;
+  visible: boolean;
 }
 
 export interface DependencyItem {
@@ -190,6 +211,7 @@ export interface DependencyItem {
   kind: "hard" | "soft" | string;
   reason: string;
   enabled: boolean;
+  source: string;
 }
 
 export interface SkillSummary {
@@ -214,6 +236,19 @@ export interface ScriptItem {
   executable: boolean;
   shebang: string;
   riskLevel: RiskLevel;
+}
+
+export interface ExternalDependency {
+  kind: string;
+  name: string;
+  why: string;
+  state: "ok" | "missing" | "needs_config" | string;
+  location: string;
+  version: string;
+  detail: string;
+  installCommand: string;
+  officialUrl: string;
+  source: "required" | "mentioned" | string;
 }
 
 export interface Finding {
@@ -246,6 +281,8 @@ export interface PackDetail {
   findingTotal: number;
   findingsTruncated: boolean;
   findingCounts: FindingCounts;
+  externalDeps: ExternalDependency[];
+  update: SkillUpdateInfo | null;
 }
 
 export interface Frontmatter {
@@ -278,16 +315,28 @@ export interface SkillDocument {
   findings: Finding[];
 }
 
+export interface DuplicateSkip {
+  agentId: string;
+  name: string;
+  slug: string;
+  reason: string;
+  existingKind: string;
+  existingPath: string;
+  existingName: string;
+}
+
 export interface ToggleResult {
   packSlug: string;
   agentId: string;
   enabled: boolean;
   addedPacks: string[];
   warnings: string[];
+  skipped: DuplicateSkip[];
 }
 
 export interface BatchFailure {
   packSlug: string;
+  agentId: string;
   error: AppError;
 }
 
@@ -307,6 +356,137 @@ export interface SummaryResult {
   summary: string;
   summarySource: string;
   summaryUpdatedAt: string;
+}
+
+export interface DependencyInput {
+  slug: string;
+  kind: "hard" | "soft" | string;
+  reason: string;
+}
+
+export interface SkillProfileInput {
+  slug: string;
+  category: string;
+  suitableAgents: string[];
+  suitableModels: string[];
+  dependencies: DependencyInput[];
+}
+
+export interface SkillProfileResult {
+  slug: string;
+  category: string;
+  suitableAgents: string[];
+  suitableModels: string[];
+  dependencies: DependencyItem[];
+}
+
+export interface InstallInput {
+  kind: "folder" | "zip" | string;
+  path: string;
+  slug?: string | null;
+  category?: string | null;
+}
+
+export interface InstallResult {
+  slug: string;
+  name: string;
+  subSkills: number;
+  category: string;
+}
+
+export interface ProbedSkill {
+  key: string;
+  name: string;
+  kind: "builtin" | "plugin" | "existing" | "managed" | string;
+  path: string;
+  skillMdPath: string;
+  description: string;
+  version: string;
+  packSlug: string | null;
+}
+
+export interface AgentProbe {
+  agentId: string;
+  label: string;
+  path: string;
+  exists: boolean;
+  skills: ProbedSkill[];
+  truncated: boolean;
+}
+
+export interface ProbeSkillDocument {
+  agentId: string;
+  name: string;
+  kind: string;
+  path: string;
+  skillMdPath: string;
+  frontmatter: Frontmatter;
+  headings: Heading[];
+  body: string;
+  truncated: boolean;
+  chars: number;
+  readOnly: boolean;
+}
+
+export interface SkillUpdateInfo {
+  slug: string;
+  status: string;
+  localVersion: string;
+  remoteSha: string;
+  remoteRef: string;
+  checkedAt: string;
+  message: string;
+  officialUrl: string;
+}
+
+export interface SkillUpdateResult {
+  slug: string;
+  backupPath: string;
+  subSkills: number;
+  message: string;
+}
+
+export interface SkillUpdateProgressEvent {
+  done: number;
+  total: number;
+  current: string;
+  available: number;
+  failed: number;
+}
+
+export interface SkillUpdateCompleteEvent {
+  checked: number;
+  available: number;
+  failed: number;
+  availableSlugs: string[];
+}
+
+export interface AppUpdateAsset {
+  name: string;
+  url: string;
+  size: number;
+}
+
+export interface AppUpdateInfo {
+  status: string;
+  currentVersion: string;
+  latestVersion: string;
+  releaseUrl: string;
+  notes: string;
+  publishedAt: string;
+  assets: AppUpdateAsset[];
+  checkedAt: string;
+  message: string;
+  downloadedPath?: string | null;
+}
+
+export interface AutoUpdateResult {
+  skipped: boolean;
+  info: AppUpdateInfo | null;
+}
+
+export interface ReclassifyResult {
+  updated: number;
 }
 
 export interface StartupMetrics {

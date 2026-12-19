@@ -27,6 +27,7 @@ tmp/
 # legacy V0.1.8 runtime assets and user data (kept on disk for rollback, never committed)
 /vault/
 /_deps/
+/_archive/
 /SkillManager_V*/
 /历史版本/
 /启动.bat

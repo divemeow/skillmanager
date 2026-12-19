@@ -1,16 +1,21 @@
 pub mod agents;
 pub mod audit;
+pub mod classify;
 pub mod commands;
 pub mod db;
 pub mod deps;
 pub mod error;
 pub mod frontmatter;
+pub mod install;
 pub mod legacy;
 pub mod models;
 pub mod mounts;
 pub mod paths;
+pub mod probe;
+pub mod runtime_deps;
 pub mod scanner;
 pub mod state;
+pub mod updates;
 pub mod watcher;
 
 use std::path::PathBuf;
@@ -19,7 +24,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use parking_lot::Mutex;
-use tauri::Manager;
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::state::{start_scan, AppState, AppStateInner, CoreState, ScanMode};
 
@@ -41,23 +46,52 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
-            let app_data_dir = match std::env::var("SKILLMANAGER_DATA_DIR") {
-                Ok(value) if !value.trim().is_empty() => PathBuf::from(value),
-                _ => app.path().app_data_dir()?,
-            };
-            std::fs::create_dir_all(&app_data_dir)?;
             let exe_dir = std::env::current_exe()
                 .ok()
                 .and_then(|path| path.parent().map(PathBuf::from));
-            let core = CoreState::initialize(&app_data_dir, exe_dir.as_deref())?;
+            let env_override = std::env::var("SKILLMANAGER_DATA_DIR")
+                .ok()
+                .filter(|value| !value.trim().is_empty());
+            let data_dir = state::resolve_data_dir(exe_dir.as_deref());
+            std::fs::create_dir_all(&data_dir)?;
+            let migration_disabled = std::env::var("SKILLMANAGER_DISABLE_LEGACY_MIGRATION")
+                .map(|value| value == "1")
+                .unwrap_or(false);
+            if env_override.is_none() && !migration_disabled {
+                match state::migrate_legacy_appdata(&data_dir, &state::legacy_appdata_candidates())
+                {
+                    Ok(Some(message)) => eprintln!("[skillmanager] {message}"),
+                    Ok(None) => {}
+                    Err(err) => {
+                        eprintln!("[skillmanager] 迁移旧 AppData 数据失败（未删除旧数据）：{err}")
+                    }
+                }
+            }
+            let core = CoreState::initialize(&data_dir, exe_dir.as_deref())?;
             let workspace = core.workspace.clone();
             let packs_dir = workspace.as_ref().map(|ws| ws.packs_dir.clone());
+
+            let webview_dir = data_dir.join("webview");
+            std::fs::create_dir_all(&webview_dir)?;
+            let window =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .title("SkillManager")
+                    .inner_size(1360.0, 860.0)
+                    .min_inner_size(1080.0, 680.0)
+                    .center()
+                    .resizable(true)
+                    .decorations(false)
+                    .shadow(true)
+                    .data_directory(webview_dir)
+                    .build()?;
+            let _ = window.show();
 
             let inner = Arc::new(AppStateInner {
                 core: Mutex::new(core),
                 scan_lock: AtomicBool::new(false),
+                skill_scan_lock: AtomicBool::new(false),
                 app_start,
-                app_data_dir,
+                data_dir,
                 trace_file: builder_trace,
                 watcher: Mutex::new(None),
             });
@@ -85,6 +119,20 @@ pub fn run() {
             commands::rescan_vault,
             commands::set_workspace,
             commands::update_summary,
+            commands::update_skill_profile,
+            commands::reclassify_all,
+            commands::update_prefs,
+            commands::install_skill,
+            commands::probe_agents,
+            commands::get_probed_skill_document,
+            commands::check_skill_update,
+            commands::update_skill,
+            commands::scan_skill_updates,
+            commands::get_app_update_latest,
+            commands::check_app_update,
+            commands::maybe_auto_update,
+            commands::download_app_update,
+            commands::install_app_update,
             commands::open_external,
             commands::report_ui_ready,
         ])

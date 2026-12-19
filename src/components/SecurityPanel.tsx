@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   ChevronDown,
+  Copy,
   FileCode2,
   Info,
   ShieldAlert,
@@ -8,6 +9,7 @@ import {
   TerminalSquare,
 } from "lucide-react";
 
+import { buildSecurityReviewPrompt } from "@/lib/prompts";
 import { RISK_META, RULE_LABELS, isRiskLevel, severityMeta } from "@/lib/risk";
 import type { Finding, Severity } from "@/lib/types";
 import { cn, formatBytes, formatNumber } from "@/lib/utils";
@@ -49,6 +51,7 @@ function FindingRow({ finding }: { finding: Finding }) {
 
 export default function SecurityPanel() {
   const detail = useAppStore((s) => s.detail);
+  const copyText = useAppStore((s) => s.copyText);
   const [visibleScripts, setVisibleScripts] = useState(PAGE_SIZE);
   const packSlug = detail?.pack.slug ?? "";
 
@@ -76,7 +79,19 @@ export default function SecurityPanel() {
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-[15px] font-semibold tracking-tight">启发式安全审计</h2>
                 <RiskBadge level={level} />
-                <span className="ml-auto font-tabular text-xs text-muted-foreground">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="ml-auto"
+                  title="复制包含启发式发现（已脱敏）与脚本清单的复核提示词，粘贴给任意 AI 做二次判断；应用不会自动发送内容"
+                  onClick={() =>
+                    void copyText(buildSecurityReviewPrompt(detail), "已复制 AI 安全复核提示词")
+                  }
+                >
+                  <Copy className="size-3.5" aria-hidden="true" />
+                  复制 AI 安全复核提示词
+                </Button>
+                <span className="font-tabular text-xs text-muted-foreground">
                   综合评分 <strong className="font-semibold text-foreground">{pack.riskScore}</strong> / 100
                 </span>
               </div>
@@ -132,7 +147,7 @@ export default function SecurityPanel() {
               <ShieldCheck className="size-7 text-success" aria-hidden="true" />
               <div className="mt-2 text-[13px] font-semibold">未发现命中规则的信号</div>
               <div className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">
-                这表示规则库里没有匹配项，不代表包内脚本已经被审核为安全；首次使用前仍建议快速浏览「脚本与权限」。
+                这表示规则库里没有匹配项，不代表技能内脚本已经被审核为安全；首次使用前仍建议快速浏览「脚本与权限」，必要时复制 AI 安全复核提示词做二次判断。
               </div>
             </div>
           ) : (
@@ -155,7 +170,7 @@ export default function SecurityPanel() {
             <h2 className="text-[13.5px] font-semibold tracking-tight">脚本与权限</h2>
             <Badge className="font-tabular">{formatNumber(scriptTotal)}</Badge>
             <span className="ml-auto text-[11px] text-muted-foreground">
-              只读展示 · V1.0.0 不提供脚本执行入口
+              只读展示 · 应用不会执行任何技能脚本
             </span>
           </div>
           <p className="mb-3 text-xs leading-relaxed text-muted-foreground">

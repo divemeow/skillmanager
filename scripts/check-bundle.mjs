@@ -37,7 +37,9 @@ for (const ref of [...initialRefs].sort()) {
 
 const assetsDir = path.join(dist, "assets");
 const assets = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : [];
-const dynamicChunks = assets.filter((name) => /^(SkillDocPanel|SecurityPanel)-.*\.js$/.test(name));
+const dynamicChunks = assets.filter((name) =>
+  /^(SkillDocPanel|SecurityPanel|SettingsDialog|ProbePanel|ImportSkillDialog)-.*\.js$/.test(name),
+);
 const mockChunks = assets.filter((name) => /^mock-.*\.js$/.test(name));
 
 for (const row of rows) {
@@ -63,7 +65,7 @@ if (mockChunks.length > 0) {
   errors.push(`生产构建不应包含 Mock chunk：${mockChunks.join(", ")}`);
 }
 for (const ref of initialRefs) {
-  if (/^(SkillDocPanel|SecurityPanel|mock)-/.test(path.basename(ref))) {
+  if (/^(SkillDocPanel|SecurityPanel|SettingsDialog|ProbePanel|ImportSkillDialog|mock)-/.test(path.basename(ref))) {
     errors.push(`懒加载 chunk 不应出现在首屏静态引用中：${ref}`);
   }
 }
