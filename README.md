@@ -312,8 +312,8 @@ UI_BENCH_OK rows_mounted_max=22 avg_fps=59.0 p95_frame_ms=16.8 long_tasks=0 (tim
 ```text
 # npm run tauri build && npm run package:portable && npm run verify:release
 skillmanager.exe                          12,169,728 bytes
-SkillManager_1.2.0_x64-setup.exe          6,147,100 bytes (NSIS，自动包含 WebView2Loader.dll)
-SkillManager_1.2.0_x64-portable.zip       5,461,583 bytes (exe + WebView2Loader.dll + README-PORTABLE.txt)
+SkillManager_1.2.0_x64-setup.exe          6,145,652 bytes (NSIS，自动包含 WebView2Loader.dll)
+SkillManager_1.2.0_x64-portable.zip       5,461,581 bytes (exe + WebView2Loader.dll + README-PORTABLE.txt)
 RELEASE_CHAIN_OK version=1.2.0 ... dynamic_webview2_loader=true installer=...\SkillManager_1.2.0_x64-setup.exe
 ```
 
