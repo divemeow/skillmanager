@@ -9,7 +9,7 @@
 - 不捆绑 Python / Node 运行时：优先探测本机已有依赖（包括旧版 `_deps/`），缺失时给出官方安装指引
 - 支持从文件夹 / ZIP 安装技能、按官方 GitHub 来源检查/更新技能、应用自更新（默认关闭，空闲时检查）
 - 许可证：[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)（SPDX: `MIT OR Apache-2.0`） · 平台：Windows 10/11 x64 · 版本：`1.1.0`
-- GitHub 仓库：<https://github.com/Dn8U6blymm/skillmanager>
+- GitHub 仓库：<https://github.com/divemeow/skillmanager>
 - **AI 辅助声明**：本项目代码由 AI 辅助生成（DeepSeek V4.1 Flash 1214 + Claude 客户端 / Claude Code），并经维护者审阅、测试与验证；详见文末「AI 辅助声明」。
 
 ![SkillManager V1.1.0 主界面：顶栏多选挂载目标、左侧虚拟化技能列表、右侧概览与依赖卡片](docs/screenshots/app.png)
@@ -195,7 +195,7 @@ npm run verify:release
 - `src-tauri/target/release/bundle/nsis/SkillManager_1.1.0_x64-setup.exe`
 - `release/portable/SkillManager_1.1.0_x64-portable.zip`（解压得到 `skillmanager.exe` + `WebView2Loader.dll` + `README-PORTABLE.txt` 三个散文件）与 `release/portable/SHA256SUMS.txt`
 
-> 发布构建可通过编译期环境变量 `SKILLMANAGER_UPDATE_REPO` 写入应用默认更新源（GitHub Actions 使用 `${{ github.repository }}`）；当前仓库发布的 Windows 构建默认指向 `Dn8U6blymm/skillmanager`，用户仍可在「设置 → 应用更新」中修改。
+> 发布构建可通过编译期环境变量 `SKILLMANAGER_UPDATE_REPO` 写入应用默认更新源（GitHub Actions 使用 `${{ github.repository }}`）；当前仓库发布的 Windows 构建默认指向 `divemeow/skillmanager`，用户仍可在「设置 → 应用更新」中修改。
 
 冷启动、真实应用 E2E 与 UI 基准：
 
