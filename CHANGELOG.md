@@ -28,6 +28,7 @@
 - 演练/脚本文档同步：`e2e-real.mjs` 改为把 exe 复制到隔离安装目录且不设置 `SKILLMANAGER_DATA_DIR`（验证默认 `<exe_dir>/data`），并验证多选挂载单顶层联接、Claude 已有同名 / Codex 内置跳过、探测 Codex `.system`、`python-docx` 已具备、子技能树默认折叠（3 个第一层节点）、设置页数据目录与显隐开关；`bench-ui.mjs` 改为检查子技能树默认折叠；`measure-startup.mjs` 默认禁用旧 AppData 迁移避免误动开发者数据；`verify-release.mjs` 按版本匹配安装器；`check-bundle.mjs` 检查 5 个懒加载 chunk。
 - 工作目录整理：旧版 `SkillManager_V0.1.8/`、`历史版本/`、`启动.bat`、`当前版本.md`、`变更记录.md` 移入 `_archive/legacy-v0.1.8/`；`vault/_packs/*.bak` 移入 `_archive/vault-backups/`；`_archive/README.md` 说明来源与回退/删除方式；`legacy.rs` 仍可从 `_archive/legacy-v0.1.8/SkillManager_V*/` 只读导入旧元数据；`.gitignore` 增加 `/_archive/`。
 - 开源准备：许可证改为 **MIT OR Apache-2.0** 双协议（`LICENSE-MIT`、`LICENSE-APACHE`，同步 `package.json` 与 `Cargo.toml`）；README 与 AGENTS 明确声明「本项目代码由 AI 辅助生成（DeepSeek V4.1 Flash 1214 + Claude 客户端 / Claude Code）」；GitHub Actions 构建时通过 `SKILLMANAGER_UPDATE_REPO=${{ github.repository }}` 写入默认应用更新源；仓库地址 `https://github.com/Dn8U6blymm/skillmanager`。
+- 隐私与文档清理：移除 README 的「为什么重写」与「从 V0.1.8 / V1.0.0 迁移」章节；诊断与历史记录中的本机用户名路径改写为 `%USERPROFILE%`；Git 提交作者统一为维护者公开身份并移除 AI 共同作者；重新构建发布产物，去除构建机绝对路径。
 
 ### Fixed
 

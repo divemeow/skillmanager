@@ -14,10 +14,6 @@
 
 ![SkillManager V1.1.0 主界面：顶栏多选挂载目标、左侧虚拟化技能列表、右侧概览与依赖卡片](docs/screenshots/app.png)
 
-## 为什么重写
-
-旧版（V0.1.8）是 `启动.bat → Python 标准库 HTTP 服务 → 默认浏览器`：启动依赖本机 Python、固定端口、黑框、浏览器标签关闭不可靠，并且每次请求都全量装配 JSON。完整的证据与归因见 [`DIAGNOSIS.md`](DIAGNOSIS.md)，V1 的每条硬约束见 [`SPEC.md`](SPEC.md)，V1.1.0 的增量规格见 `SPEC.md §13`。
-
 ## Quickstart
 
 ### 直接使用（发布产物，推荐 NSIS 安装器）
@@ -291,20 +287,11 @@ RELEASE_CHAIN_OK version=1.1.0 ... dynamic_webview2_loader=true installer=...\Sk
 - **旧数据只读**：对归档的 `_archive/legacy-v0.1.8/SkillManager_V0.1.8/` 中旧 JSON 元数据只做只读导入，不写回任何旧文件。
 - **README 截图**：`docs/screenshots/app.png` 由真实 `skillmanager.exe`（非 Mock）渲染后经 WebView2 CDP 截图（2040×1290，150% DPI）。
 
-## 从 V0.1.8 / V1.0.0 迁移
-
-1. 旧版文件已归档到 [`_archive/legacy-v0.1.8/`](_archive/README.md)（`SkillManager_V0.1.8/`、`历史版本/`、`启动.bat`、`当前版本.md`、`变更记录.md`）；`vault/_packs/*.bak` 旧备份移到 `_archive/vault-backups/`。工作区根目录只保留 V1.1 项目文件、`vault/`（活技能库）、`_deps/`（仅作依赖探测来源）与 `_archive/`。
-2. 关闭旧版，保持 `vault/` 原位，启动 V1.1：首次启动把旧 `%APPDATA%\io.skillmanager.desktop\` 复制到 `<exe_dir>/data/legacy-appdata/` 并迁移数据库到 `<exe_dir>/data/`，成功后移除旧目录；旧的 `user_version=1` 索引原地升级到 schema v2。
-3. 若数据库为空，会只读导入 `SkillManager_V*/` 或 `_archive/legacy-v0.1.8/SkillManager_V*/` 中的旧 JSON（中文概述、分类、官方源、挂载名、依赖边），不写回旧文件。
-4. 旧挂载由 `reconcile_mounts` 按磁盘识别；V1.0 留下的逐子技能链接会自动补齐对应顶层联接并清理旧自有链接，真实目录与外来链接绝不触碰。
-5. 旧版 `启动.bat` 与 `SkillManager_V0.1.8/` 仅作历史归档，可随时回退（V1 不修改旧文件）。
-
 ## 文档
 
 - [`SPEC.md`](SPEC.md) — 唯一真实数据源：架构、契约、性能、UI、安全、验收命令与 V1.1.0 增量规格 §13
 - [`DIAGNOSIS.md`](DIAGNOSIS.md) — 旧版现状诊断与架构决策依据
 - [`AGENTS.md`](AGENTS.md) — 给 AI 协作者的落地页
-- [`_archive/README.md`](_archive/README.md) — 本地归档说明（不参与运行与发布）
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) · [`SECURITY.md`](SECURITY.md) · [`CHANGELOG.md`](CHANGELOG.md)
 - [`.github/rulesets/`](.github/rulesets/README.md) — 文件化的分支保护规则集
 
