@@ -318,6 +318,7 @@ RELEASE_CHAIN_OK version=1.2.0 ... dynamic_webview2_loader=true installer=...\Sk
 ```
 
 - **V1.2.0 新功能真实 exe 冒烟（2026-12-20，隔离安装目录 + WebView2 CDP）**：`multi_zip_install`（一次安装 2 个 ZIP）、`install_auto_description` / `install_auto_version_license`（从根 SKILL.md 初始化）、`probe_description` / `probe_branch_license`（从 GitHub 链接探查，走系统代理）、`metadata_and_link_saved`、`folder_install`、`batch_metadata_import_partial` / `batch_metadata_applied`、`github_link_install` / `github_link_source_registered` 全部通过（`V12_SMOKE_OK`）；另以 `measure-startup.mjs --runs 5` 测得 V1.2.0 空库冷启动中位数 352.1 ms。
+- **`D:\APP\SkillManager` 应用内更新实测（2026-12-20）**：v1.1.0 旧版网络层未读取系统代理，在本机需要代理访问 GitHub 的环境会直连超时；v1.2.0 已修复并加入 Release API 限流回退。实测以同一 v1.2 代码的临时 v1.1.9 预升级包作为起点（保留原 `data/` 与 `vault/_packs/codebase-design`），在「设置 → 应用更新」检查到 v1.2.0、下载安装器并退出静默安装：更新后 exe 版本 `1.2.0`，技能库 10 个文件哈希不变、`data/skillmanager.db` 保留，设置页正常打开（`UPDATE_TEST_OK`）。
 - **便携 zip 散文件目录（V1.1.0 历史记录）**：解压后仅含 `skillmanager.exe`、`WebView2Loader.dll`、`README-PORTABLE.txt`（无 `.bat`、Python、Node，非自解压），对其 `skillmanager.exe` 运行 `node scripts/e2e-real.mjs --exe ...` → `E2E_REAL_OK`。
 - **NSIS 安装器**：`/S /D=...` 静默安装到隔离目录，产物含 `skillmanager.exe`、`WebView2Loader.dll`、`uninstall.exe`；对安装后的 exe 运行同一 E2E → `E2E_REAL_OK`，随后静默卸载清理。
 - **E2E 实测项（`npm run e2e:real`，真实 exe + WebView2 CDP，不接触真实智能体目录）**：

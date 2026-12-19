@@ -36,6 +36,7 @@
 - 发布产物：`skillmanager.exe` 12,189,696 bytes（SHA-256 `14a807d26dde1f45c2a4d4c0ac6d9f0e8bdfd3ef427d582cb87699d4b45a68c3`）；`SkillManager_1.2.0_x64-setup.exe` 6,154,488 bytes（SHA-256 `ae997d39c29d76d4a8f5f84863295437842755f2a51b8582299d573f6fef717d`）；`SkillManager_1.2.0_x64-portable.zip` 5,474,200 bytes（SHA-256 `831e568148271bd76b3b98400be58f6d9f50ea0433d432a3d810f82d90b71bae`）；`verify:release` `RELEASE_CHAIN_OK version=1.2.0`；中性路径构建后 exe/installer 扫描无本机用户名路径。
 - 真实 release exe 隔离冒烟（WebView2 CDP）：多 ZIP 批量安装、根 frontmatter 元数据初始化、元数据/官方链接编辑保存、GitHub 链接探查、文件夹安装、批量元数据导入（含未知 slug 失败隔离）、真实 GitHub 仓库链接安装与来源登记全部通过（`V12_SMOKE_OK`）。
 - 冷启动（空库 5 次中位数）：352.1 ms（最大 359.5 ms）。
+- 本机 `D:\APP\SkillManager` 应用内更新实测（`UPDATE_TEST_OK`）：v1.1.0 旧版未读取系统代理，在本机需要代理访问 GitHub 的环境直连超时；实测以同代码的临时 v1.1.9 预升级包为起点（保留原 `data/` 与技能库），经「设置 → 应用更新」检查到 v1.2.0（API 限流时回退 Release 页面）、下载安装器并退出静默安装；更新后版本 1.2.0，vault 10 个文件哈希不变、`data/skillmanager.db` 保留，设置页正常打开。
 
 ## 1.1.0 - 2026-12-20
 
