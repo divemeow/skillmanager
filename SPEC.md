@@ -638,9 +638,9 @@ npm run bench:ui
 - **AI 提示词模板**：前端 `buildMetadataBatchPrompt(packs, selectedSlugs?)` 生成，提示词要求 AI 只输出合法 JSON 数组（或 `{"skills":[...]}`），列出字段说明与规则（slug 必填且匹配已安装目录名；只填可确认内容；依赖只能引用现有 slug；summary 150–250 字简体中文；标签最多各 6 个；可带 sourceUrl/branch/subpath），并附带当前已安装技能列表（有选中技能时只列选中项，否则最多列 300 个）。`README.md` 提供同一模板的静态版本与示例。
 - **Mock/测试**：`src/lib/mock.ts` 实现新命令以支持 `npm run verify:web` 与 UI 预览（不进入生产构建）。
 
-### 14.4 网络代理兼容
+### 14.4 网络代理兼容与 GitHub API 限流回退
 
-- `updates.rs::http_agent` 在所有 GitHub 请求（Atom、Releases API、codeload 下载、仓库信息/页面探查、GitHub 链接安装、应用更新下载）前自动解析代理：优先环境变量 `HTTPS_PROXY/https_proxy/ALL_PROXY/all_proxy/HTTP_PROXY/http_proxy`，否则在 Windows 上读取 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` 的 `ProxyEnable`/`ProxyServer`（支持 `host:port` 与 `http=...;https=...` 形式）；仅接受 http/https 代理 URL，不记录代理地址或凭据。代理不可用或未配置时保持直连。
+- `updates.rs::http_agent` 在所有 GitHub 请求（Atom、Releases API、codeload 下载、仓库信息/页面探查、GitHub 链接安装、应用更新下载）前自动解析代理：优先环境变量 `HTTPS_PROXY/https_proxy/ALL_PROXY/all_proxy/HTTP_PROXY/http_proxy`，否则在 Windows 上读取 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` 的 `ProxyEnable`/`ProxyServer`（支持 `host:port` 与 `http=...;https=...` 形式）；仅接受 http/https 代理 URL，不记录代理地址或凭据。代理不可用或未配置时保持直连。应用更新检查 `check_app_update_remote` 在 GitHub Releases API 返回 403/429（或解析失败）时，回退请求 `https://github.com/{repo}/releases/latest` 跟随跳转解析 tag、`/releases/expanded_assets/{tag}` 解析资产名/大小（构造 `https://github.com/{repo}/releases/download/{tag}/{name}` 下载地址）与 release 页面 meta 描述，保证共享出口 IP 被 API 限流时仍可发现、下载并安装更新。技能更新/链接探查仍沿用 Atom + 页面回退链路。
 
 ### 14.4.1 V1.2.0 验收
 

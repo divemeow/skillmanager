@@ -894,6 +894,177 @@ pub fn validate_asset_filename(name: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
+fn parse_release_tag_from_url(url: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let start = url.find(marker)? + marker.len();
+    let rest = &url[start..];
+    let tag = rest
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_matches('/');
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_string())
+    }
+}
+
+fn parse_release_assets_html(body: &str) -> Vec<AppUpdateAsset> {
+    let mut assets: Vec<AppUpdateAsset> = Vec::new();
+    let marker = "/releases/download/";
+    let size_re = Regex::new(r"(?i)(\d+(?:\.\d+)?)\s*(KB|MB|GB)").ok();
+    let mut offset = 0usize;
+    while let Some(pos) = body[offset..].find(marker) {
+        let abs = offset + pos;
+        let Some(href_start) = body[..abs].rfind("href=\"").map(|index| index + 6) else {
+            offset = abs + marker.len();
+            continue;
+        };
+        let Some(end_rel) = body[abs..].find('"') else {
+            break;
+        };
+        let href = &body[href_start..abs + end_rel];
+        let name = href.rsplit('/').next().unwrap_or("").trim().to_string();
+        let url = if href.starts_with("http://") || href.starts_with("https://") {
+            href.to_string()
+        } else if href.starts_with('/') {
+            format!("https://github.com{href}")
+        } else {
+            format!("https://github.com/{href}")
+        };
+        if !name.is_empty()
+            && asset_score(&name) > 0
+            && !assets.iter().any(|asset| asset.name == name)
+        {
+            let after: String = body[abs + end_rel..].chars().take(5000).collect();
+            let size = size_re
+                .as_ref()
+                .and_then(|regex| regex.captures(&after))
+                .and_then(|caps| {
+                    let value: f64 = caps[1].parse().ok()?;
+                    let multiplier = match caps[2].to_ascii_uppercase().as_str() {
+                        "KB" => 1024.0,
+                        "MB" => 1024.0 * 1024.0,
+                        "GB" => 1024.0 * 1024.0 * 1024.0,
+                        _ => 1.0,
+                    };
+                    Some((value * multiplier) as u64)
+                })
+                .unwrap_or(0);
+            assets.push(AppUpdateAsset { name, url, size });
+        }
+        offset = abs + end_rel;
+    }
+    assets.sort_by_key(|asset| std::cmp::Reverse(asset_score(&asset.name)));
+    assets
+}
+
+fn check_app_update_web(repo: &str, current_version: &str, checked_at: &str) -> AppUpdateInfo {
+    let agent = http_agent(10, 15);
+    let latest_url = format!("https://github.com/{repo}/releases/latest");
+    let response = agent
+        .get(&latest_url)
+        .set("Accept", "text/html,application/xhtml+xml")
+        .call();
+    let response = match response {
+        Ok(resp) => resp,
+        Err(ureq::Error::Status(404, _)) => {
+            let mut info = AppUpdateInfo::error(current_version, "仓库尚未发布任何 Release");
+            info.status = "no_release".into();
+            info.checked_at = checked_at.to_string();
+            return info;
+        }
+        Err(ureq::Error::Status(code, _)) => {
+            let mut info = AppUpdateInfo::error(
+                current_version,
+                format!("检查更新失败：GitHub 返回 HTTP {code}"),
+            );
+            info.checked_at = checked_at.to_string();
+            return info;
+        }
+        Err(ureq::Error::Transport(transport)) => {
+            let mut info =
+                AppUpdateInfo::error(current_version, format!("网络不可达：{transport}"));
+            info.checked_at = checked_at.to_string();
+            return info;
+        }
+    };
+    let final_url = response.get_url().to_string();
+    let tag = match parse_release_tag_from_url(&final_url) {
+        Some(tag) => tag,
+        None => {
+            let no_release = final_url.trim_end_matches('/').ends_with("/releases");
+            let mut info = if no_release {
+                let mut info = AppUpdateInfo::error(current_version, "仓库尚未发布任何 Release");
+                info.status = "no_release".into();
+                info
+            } else {
+                AppUpdateInfo::error(current_version, "Release 页面中未能解析版本号")
+            };
+            info.checked_at = checked_at.to_string();
+            return info;
+        }
+    };
+    let latest = tag.trim_start_matches(['v', 'V']).to_string();
+    let expanded_url = format!(
+        "https://github.com/{repo}/releases/expanded_assets/{}",
+        encode_segment(&tag)
+    );
+    let body = agent
+        .get(&expanded_url)
+        .set("Accept", "text/html")
+        .call()
+        .ok()
+        .and_then(|resp| resp.into_string().ok())
+        .unwrap_or_default();
+    let assets = parse_release_assets_html(&body);
+    let release_url = format!(
+        "https://github.com/{repo}/releases/tag/{}",
+        encode_segment(&tag)
+    );
+    let notes = agent
+        .get(&release_url)
+        .set("Accept", "text/html")
+        .call()
+        .ok()
+        .and_then(|resp| resp.into_string().ok())
+        .and_then(|html| {
+            html_between(html.as_str(), "<meta name=\"description\" content=\"", "\"")
+                .or_else(|| {
+                    html_between(
+                        html.as_str(),
+                        "<meta property=\"og:description\" content=\"",
+                        "\"",
+                    )
+                })
+                .map(|value| decode_html_entities(value.trim()))
+        })
+        .map(|text| truncate_text(&text, 4000))
+        .unwrap_or_default();
+    let has_update = is_newer_version(&latest, current_version);
+    AppUpdateInfo {
+        status: if has_update {
+            "update_available".into()
+        } else {
+            "up_to_date".into()
+        },
+        current_version: current_version.to_string(),
+        latest_version: latest.clone(),
+        release_url,
+        notes,
+        published_at: String::new(),
+        assets,
+        checked_at: checked_at.to_string(),
+        message: if has_update {
+            format!("发现新版本 v{latest}（当前 v{current_version}）")
+        } else {
+            format!("已是最新版本 v{current_version}")
+        },
+        downloaded_path: None,
+    }
+}
+
 pub fn check_app_update_remote(repo: &str, current_version: &str) -> AppUpdateInfo {
     let checked_at = now_string();
     let trimmed = repo.trim();
@@ -918,6 +1089,10 @@ pub fn check_app_update_remote(repo: &str, current_version: &str) -> AppUpdateIn
         Ok(resp) => match resp.into_json::<serde_json::Value>() {
             Ok(value) => value,
             Err(err) => {
+                let fallback = check_app_update_web(trimmed, current_version, &checked_at);
+                if fallback.status != "error" {
+                    return fallback;
+                }
                 let mut info =
                     AppUpdateInfo::error(current_version, format!("解析更新响应失败：{err}"));
                 info.checked_at = checked_at;
@@ -930,14 +1105,19 @@ pub fn check_app_update_remote(repo: &str, current_version: &str) -> AppUpdateIn
             info.checked_at = checked_at;
             return info;
         }
+        Err(ureq::Error::Status(403 | 429, _)) => {
+            let fallback = check_app_update_web(trimmed, current_version, &checked_at);
+            if fallback.status != "error" {
+                return fallback;
+            }
+            let mut info = AppUpdateInfo::error(current_version, fallback.message);
+            info.checked_at = checked_at;
+            return info;
+        }
         Err(ureq::Error::Status(code, _)) => {
             let mut info = AppUpdateInfo::error(
                 current_version,
-                if code == 403 || code == 429 {
-                    format!("GitHub API 限流或拒绝访问（HTTP {code}），请稍后再试")
-                } else {
-                    format!("检查更新失败：GitHub 返回 HTTP {code}")
-                },
+                format!("检查更新失败：GitHub 返回 HTTP {code}"),
             );
             info.checked_at = checked_at;
             return info;
@@ -1192,6 +1372,32 @@ mod tests {
             url: "https://github.com/o/r".into(),
             version: version.into(),
         }
+    }
+
+    #[test]
+    fn release_web_fallback_parses_tag_and_assets() {
+        assert_eq!(
+            parse_release_tag_from_url("https://github.com/a/b/releases/tag/v1.2.0").as_deref(),
+            Some("v1.2.0")
+        );
+        assert!(parse_release_tag_from_url("https://github.com/a/b/releases").is_none());
+        let html = r#"
+          <a href="/a/b/releases/download/v1.2.0/SHA256SUMS.txt"><span>SHA256SUMS.txt</span></a>
+          <span>1.2 KB</span>
+          <a href="/a/b/releases/download/v1.2.0/SkillManager_1.2.0_x64-portable.zip"><span>SkillManager_1.2.0_x64-portable.zip</span></a>
+          <span>5.21 MB</span>
+          <a href="/a/b/releases/download/v1.2.0/SkillManager_1.2.0_x64-setup.exe"><span>SkillManager_1.2.0_x64-setup.exe</span></a>
+          <span>5.86 MB</span>
+        "#;
+        let assets = parse_release_assets_html(html);
+        assert_eq!(assets.len(), 2);
+        assert_eq!(assets[0].name, "SkillManager_1.2.0_x64-setup.exe");
+        assert_eq!(
+            assets[0].url,
+            "https://github.com/a/b/releases/download/v1.2.0/SkillManager_1.2.0_x64-setup.exe"
+        );
+        assert!(assets[0].size > 5 * 1024 * 1024);
+        assert_eq!(assets[1].name, "SkillManager_1.2.0_x64-portable.zip");
     }
 
     #[test]

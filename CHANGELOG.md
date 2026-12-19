@@ -25,12 +25,17 @@
 
 - 版本号三处升级为 `1.2.0`；新增 6 个懒加载 chunk 检查（`MetadataImportDialog`）；更新 `verify-release.mjs` 版本断言、Mock 后端与测试。
 - **系统代理兼容**：所有 GitHub 请求（Atom、Releases API、仓库信息/页面探查、codeload 下载、GitHub 链接安装、应用更新下载）自动使用环境变量代理或 Windows 系统代理（Internet Settings `ProxyEnable`/`ProxyServer`），解决国内网络环境直连 GitHub 超时导致检查更新/安装/探查失败的问题。
+- **应用更新 API 限流回退**：Releases API 返回 403/429 时自动改为读取 GitHub Release 页面与 `expanded_assets` 列表解析版本号与安装包资产，共享出口 IP 限流时仍可检查/下载/安装更新。
 - Rust 新增 `sources.rs` 来源链接解析；`updates.rs` 暴露 GitHub 仓库信息读取与安全下载辅助；`commands.rs` / `lib.rs` 注册 `install_skills_batch`、`probe_source_metadata`、`import_skill_metadata`、`read_metadata_file`。
 - 隐私与文档清理保持：README 移除「为什么重写」与「从 V0.1.8 / V1.0.0 迁移」章节，历史诊断/变更路径已脱敏，发布构建继续使用中性路径避免本机用户名进入二进制。
 
 ### Verified
 
-- 待发布构建后补充 `verify:web`、Rust 测试、发布产物校验与本机 `D:\APP\SkillManager` 自更新实测结果。
+- `npm run verify:web`：lint/tsc 通过；Vitest 33/33；首屏 JS 170.48 KiB gzip（174,576 bytes，预算 250 KiB）；6 个懒加载 chunk（含 `MetadataImportDialog`）；生产包无 Mock；无 bat 启动链路。
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；`cargo test` 77 passed / 0 failed / 2 ignored。
+- 发布产物：`skillmanager.exe` 12,189,696 bytes（SHA-256 `14a807d26dde1f45c2a4d4c0ac6d9f0e8bdfd3ef427d582cb87699d4b45a68c3`）；`SkillManager_1.2.0_x64-setup.exe` 6,154,488 bytes（SHA-256 `ae997d39c29d76d4a8f5f84863295437842755f2a51b8582299d573f6fef717d`）；`SkillManager_1.2.0_x64-portable.zip` 5,474,200 bytes（SHA-256 `831e568148271bd76b3b98400be58f6d9f50ea0433d432a3d810f82d90b71bae`）；`verify:release` `RELEASE_CHAIN_OK version=1.2.0`；中性路径构建后 exe/installer 扫描无本机用户名路径。
+- 真实 release exe 隔离冒烟（WebView2 CDP）：多 ZIP 批量安装、根 frontmatter 元数据初始化、元数据/官方链接编辑保存、GitHub 链接探查、文件夹安装、批量元数据导入（含未知 slug 失败隔离）、真实 GitHub 仓库链接安装与来源登记全部通过（`V12_SMOKE_OK`）。
+- 冷启动（空库 5 次中位数）：352.1 ms（最大 359.5 ms）。
 
 ## 1.1.0 - 2026-12-20
 

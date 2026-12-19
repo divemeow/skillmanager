@@ -149,7 +149,7 @@ npm run dev   # http://127.0.0.1:1420
   - **GitHub 链接**：每行一个 `https://github.com/owner/repo` 或带 `/tree/<branch>/<subpath>` 的链接，应用自动下载仓库 ZIP 安装；未指定分支时探测 `main/master` 或读取仓库默认分支；安装后自动登记来源仓库并记录远端基线，后续可直接检查更新。
   - 在 `vault/_staging/` 中准备后原子 `rename` 到 `vault/_packs/<slug>`；同名目录存在则 `CONFLICT` 不覆盖；批量安装中单个失败不影响其它技能；可从根 `SKILL.md` 初始化官方描述/版本/许可（为空时才填）；新技能默认无概述、可指定分类，单个来源可指定目录名称。
 - **技能更新**：详情「来源与更新」卡片显示仓库、分支、版本、最近检查状态；「检查更新」通过 GitHub 原子订阅（`commits/<branch>.atom`）取最新提交 SHA 判断基线/可更新；「更新到最新」先确认，下载 codeload zip 到 `vault/_staging/` 校验后把旧目录备份到 `<workspace>/_archive/pack-backups/` 再替换、重扫并恢复挂载；设置页可后台批量扫描全部官方来源技能（事件推送进度）。
-- **应用自更新**（默认全部关闭）：设置中填写更新源仓库 `owner/repo`；「启动后空闲时自动检查更新」默认 **关**，间隔可选每次启动/1/3/7/14/30 天；「发现新版本后自动下载安装包」默认 **关**。自动检查只在 UI 就绪并空闲 5 秒后由前端触发，后端不阻塞启动；断网/限流/无 Release 静默记录并显示可读状态。下载资产仅允许 `https://` 且 host ∈ {github.com, objects.githubusercontent.com, api.github.com}，保存到 `<data_dir>/updates/`；安装仅在确认后启动隐藏 PowerShell 助手，等待当前 PID 退出后把 `.exe` 安装器静默装到当前目录并保留 `data/`。
+- **应用自更新**（默认全部关闭）：设置中填写更新源仓库 `owner/repo`；「启动后空闲时自动检查更新」默认 **关**，间隔可选每次启动/1/3/7/14/30 天；「发现新版本后自动下载安装包」默认 **关**。自动检查只在 UI 就绪并空闲 5 秒后由前端触发，后端不阻塞启动；GitHub API 限流（403/429）时自动回退读取 GitHub Release 页面与 expanded_assets 资产列表，断网/无 Release 静默记录并显示可读状态。下载资产仅允许 `https://` 且 host ∈ {github.com, objects.githubusercontent.com, api.github.com}，保存到 `<data_dir>/updates/`；安装仅在确认后启动隐藏 PowerShell 助手，等待当前 PID 退出后把 `.exe` 安装器静默装到当前目录并保留 `data/`。
 
 ### 工作台
 
@@ -167,7 +167,7 @@ npm run dev   # http://127.0.0.1:1420
 | 桌面壳 | Tauri 2（无边框自绘标题栏、单实例、`dialog` 目录选择、`opener` 外链；主窗口在 `setup` 中编程创建并重定向 WebView2 数据目录） |
 | 前端 | React 19、TypeScript 5.7、Vite 6、Zustand 5、Tailwind CSS 4、Radix 原语（shadcn/ui 风格）、`@tanstack/react-virtual`、lucide-react |
 | 后端 | Rust（edition 2021）、`rusqlite`（bundled SQLite，WAL + FTS5 trigram）、`rayon`、`ignore`、`notify`、`serde_yaml`、`regex`、`sha2`、`zip`、`ureq` + `rustls`（仅更新检查/下载，带超时）、`windows-sys` |
-| 测试/基准 | Vitest + Testing Library + jsdom；Rust 单元/集成测试（76 项 + 2 项 ignored 基准）；`playwright-core` 驱动 Edge/Chromium 做 UI 基准与真实 `.exe` E2E |
+| 测试/基准 | Vitest + Testing Library + jsdom；Rust 单元/集成测试（77 项 + 2 项 ignored 基准）；`playwright-core` 驱动 Edge/Chromium 做 UI 基准与真实 `.exe` E2E |
 
 ### 数据流
 
@@ -271,10 +271,10 @@ NO_BAT_LAUNCH_CHAIN dist_files=14 bundle_mode=tauri-csp-strict
 
 ```text
 clippy: Finished (0 warnings, -D warnings)
-test result: ok. 76 passed; 0 failed; 2 ignored (bench_scan_500, bench_real_scan)
+test result: ok. 77 passed; 0 failed; 2 ignored (bench_scan_500, bench_real_scan)
 ```
 
-覆盖：v1→v2/v3 schema 迁移与元数据回填（含按 V1 建表后的原地升级）、单目录挂载与旧子技能链接清理、内置/同名重复跳过（内容一致与内容冲突）、依赖探测（`_deps` 路径优先与缺失状态）、分类器 13 类、元数据/官方链接编辑与依赖持久化、批量 ZIP 安装与部分失败隔离、GitHub 链接解析与非法链接拒绝、GitHub HTML 元数据回退解析、系统代理设置规范化、批量元数据导入失败隔离、zip 导入与 zip-slip 拒绝、多目标批量挂载、偏好与 AppData 迁移、版本比较与更新资产选择。
+覆盖：v1→v2/v3 schema 迁移与元数据回填（含按 V1 建表后的原地升级）、单目录挂载与旧子技能链接清理、内置/同名重复跳过（内容一致与内容冲突）、依赖探测（`_deps` 路径优先与缺失状态）、分类器 13 类、元数据/官方链接编辑与依赖持久化、批量 ZIP 安装与部分失败隔离、GitHub 链接解析与非法链接拒绝、GitHub HTML 元数据回退解析、Release 页面/资产回退解析、系统代理设置规范化、批量元数据导入失败隔离、zip 导入与 zip-slip 拒绝、多目标批量挂载、偏好与 AppData 迁移、版本比较与更新资产选择。
 
 ### 3. 扫描基准（release）
 
@@ -312,8 +312,8 @@ UI_BENCH_OK rows_mounted_max=22 avg_fps=59.0 p95_frame_ms=16.8 long_tasks=0 (tim
 ```text
 # npm run tauri build && npm run package:portable && npm run verify:release
 skillmanager.exe                          12,169,728 bytes
-SkillManager_1.2.0_x64-setup.exe          6,145,652 bytes (NSIS，自动包含 WebView2Loader.dll)
-SkillManager_1.2.0_x64-portable.zip       5,461,581 bytes (exe + WebView2Loader.dll + README-PORTABLE.txt)
+SkillManager_1.2.0_x64-setup.exe          6,154,488 bytes (NSIS，自动包含 WebView2Loader.dll)
+SkillManager_1.2.0_x64-portable.zip       5,474,200 bytes (exe + WebView2Loader.dll + README-PORTABLE.txt)
 RELEASE_CHAIN_OK version=1.2.0 ... dynamic_webview2_loader=true installer=...\SkillManager_1.2.0_x64-setup.exe
 ```
 
