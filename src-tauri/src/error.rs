@@ -9,6 +9,7 @@ pub mod codes {
     pub const INVALID_MOUNT_NAME: &str = "INVALID_MOUNT_NAME";
     pub const CONFLICT: &str = "CONFLICT";
     pub const SCAN_RUNNING: &str = "SCAN_RUNNING";
+    pub const CANCELLED: &str = "CANCELLED";
     pub const IO: &str = "IO";
     pub const DB: &str = "DB";
     pub const INTERNAL: &str = "INTERNAL";

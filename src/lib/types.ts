@@ -422,6 +422,26 @@ export interface InstallResult {
   category: string;
 }
 
+export interface InstallJob {
+  id: string;
+  source: string;
+  kind: string;
+  status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | string;
+  phase: string;
+  progress: number | null;
+  message: string;
+  error: AppError | null;
+  result: InstallResult | null;
+  hint: string;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface InstallJobIdInput {
+  id: string;
+}
+
 export interface MetadataImportInput {
   json: string;
 }

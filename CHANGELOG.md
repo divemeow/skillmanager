@@ -1,6 +1,24 @@
 # Changelog
 
-所有重要变更记录在此文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
+所有重要变更记录在此文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。自 1.3.1 起版本号每次更新递增 0.0.1（patch 位 +1：1.3.0 → 1.3.1 → 1.3.2 …）。
+
+## 1.3.1 - 2026-12-23
+
+依据 `SPEC.md §16` 的增量规格：GitHub 链接安装改为后台异步任务（不阻塞页面，可查看进度/取消），增强 GitHub 仓库解析与兼容性，无法安装时给出明确提示与手动安装引导。
+
+### Added
+
+- **后台安装任务**：新增命令 `start_install_jobs`（立即返回每个来源一个 `queued` 任务）、`list_install_jobs`、`cancel_install_job`、`clear_finished_install_jobs`，事件 `install-job:update`（阶段/进度/终态快照，下载进度节流 ≥150ms）；单工作线程按顺序执行「解析仓库 → 下载仓库（带进度）→ 解压与检查 → 安装并扫描」。
+- **任务的查看与取消**：顶栏新增「安装任务」入口（进行中数量徽标），打开懒加载 `InstallJobsDialog`（第 7 个懒加载 chunk）：显示来源、状态、阶段、进度条、结果类型（技能 / 技能包 · N 子技能）、失败原因与引导文案、「打开来源页面」按钮；排队中/进行中任务可取消（排队任务立即取消；下载中的任务在分块循环检测到取消后中止并清理 staging）；「清除已完成」移除终态任务。
+- **GitHub 解析增强**：支持 `https://github.com/owner/repo/blob/<分支>/…/SKILL.md` 链接（规范化为对应目录的 `/tree/` 语义）；单技能仓库中与根 `SKILL.md` 字节完全一致的嵌套副本（如 `blader/humanizer` 的 `skills/humanizer/SKILL.md`）在安装前去重，使仓库正确安装为「技能」而非 2 个子技能的「技能包」。
+- **同名仓库目录回退**：多个同名 GitHub 合集仓库（如 `addyosmani/agent-skills` 与 `supabase/agent-skills`）的自动目录名冲突时，后者自动改用 `<owner>-<目录名>`（`supabase-agent-skills`）以便并存；手动指定的目录名不回退。
+- **失败提示与手动安装引导**：仓库/子目录中没有 `SKILL.md`、子目录不存在、下载失败（404/私有仓库/分支错误）、同名冲突等情况返回带具体上下文的中文提示；任务失败附统一 `hint`：可打开仓库页面按 README 手动下载后用「本地文件夹 / ZIP」安装；**SkillManager 只检测依赖，不执行任何依赖安装**。
+
+### Changed
+
+- 「安装技能」对话框的 GitHub 链接来源改为提交后台任务后立即关闭对话框并打开「安装任务」面板，不再用模态框阻塞页面；本地文件夹 / ZIP 来源保持原有同步安装流程，`install_skill` / `install_skills_batch` 命令不变。
+- 版本号按新规则递增为 `1.3.1`；三处版本号、`verify-release.mjs` 断言、`e2e-real.mjs` 报告版本、Mock 与测试同步；`check-bundle.mjs` 校验 7 个懒加载 chunk。
+- Added `CANCELLED` 错误码（内部取消信号）；`updates::download_url_to_file_with` 支持进度/取消回调。
 
 ## 1.3.0 - 2026-12-23
 

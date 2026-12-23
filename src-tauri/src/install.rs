@@ -334,6 +334,7 @@ struct GithubSource {
     remote_sha: String,
 }
 
+#[derive(Debug)]
 pub struct PreparedInstall {
     staging: PathBuf,
     content_root: PathBuf,
@@ -344,9 +345,110 @@ pub struct PreparedInstall {
 }
 
 impl PreparedInstall {
-    fn cleanup(&self) {
+    pub fn cleanup(&self) {
         let _ = std::fs::remove_dir_all(&self.staging);
     }
+}
+
+/// Progress/cancellation hooks used by background install jobs. All callbacks are
+/// synchronous; `is_cancelled` is polled at phase boundaries and per download chunk.
+pub struct InstallObserver<'a> {
+    pub on_phase: &'a dyn Fn(&str),
+    pub on_download: &'a dyn Fn(u64, Option<u64>),
+    pub is_cancelled: &'a dyn Fn() -> bool,
+}
+
+impl<'a> InstallObserver<'a> {
+    fn phase(&self, name: &str) {
+        (self.on_phase)(name);
+    }
+
+    fn progress(&self, done: u64, total: Option<u64>) {
+        (self.on_download)(done, total);
+    }
+
+    pub fn cancelled(&self) -> bool {
+        (self.is_cancelled)()
+    }
+}
+
+pub fn cancelled_error() -> AppError {
+    AppError::new(crate::error::codes::CANCELLED, "安装任务已取消")
+}
+
+/// Removes nested `SKILL.md` copies that are byte-identical to the repository-root
+/// `SKILL.md` and are the only entry in their directory (a common plugin-marketplace
+/// layout, e.g. `SKILL.md` + `skills/<name>/SKILL.md`). This keeps single-skill
+/// repositories installing as a 技能 rather than a two-child 技能包.
+fn prune_duplicate_root_skill_copies(root: &Path) -> usize {
+    let Ok(root_bytes) = std::fs::read(root.join("SKILL.md")) else {
+        return 0;
+    };
+    let mut duplicates: Vec<PathBuf> = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    let mut visited = 0usize;
+    while let Some(dir) = stack.pop() {
+        visited += 1;
+        if visited > 4000 {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let children: Vec<(String, PathBuf, std::fs::FileType)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if skip_component(&name) {
+                    return None;
+                }
+                let meta = std::fs::symlink_metadata(entry.path()).ok()?;
+                let file_type = meta.file_type();
+                if file_type.is_symlink() {
+                    return None;
+                }
+                Some((name, entry.path(), file_type))
+            })
+            .collect();
+        if dir != root {
+            if let [(name, path, file_type)] = children.as_slice() {
+                if file_type.is_file()
+                    && name.eq_ignore_ascii_case("SKILL.md")
+                    && std::fs::read(path)
+                        .map(|bytes| bytes == root_bytes)
+                        .unwrap_or(false)
+                {
+                    duplicates.push(dir.clone());
+                    continue;
+                }
+            }
+        }
+        for (_, path, file_type) in children {
+            if file_type.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    let mut removed = 0usize;
+    for dup in duplicates {
+        if std::fs::remove_dir_all(&dup).is_ok() {
+            removed += 1;
+            let mut current = dup.parent().map(Path::to_path_buf);
+            while let Some(parent) = current {
+                if parent == root || !is_under_lexical(&parent, root) {
+                    break;
+                }
+                let empty = std::fs::read_dir(&parent)
+                    .map(|mut entries| entries.next().is_none())
+                    .unwrap_or(false);
+                if !empty || std::fs::remove_dir(&parent).is_err() {
+                    break;
+                }
+                current = parent.parent().map(Path::to_path_buf);
+            }
+        }
+    }
+    removed
 }
 
 struct PlacedInstall {
@@ -374,7 +476,47 @@ fn resolve_github_branch(owner: &str, repo: &str, requested: &str) -> AppResult<
         .map_err(|err| AppError::io(format!("无法访问 GitHub 仓库或分支：{err}")))
 }
 
+/// GitHub repos with the same repository name (e.g. several `agent-skills` collections)
+/// would collide on the repo-derived slug; when that directory already exists, fall back
+/// to `<owner>-<slug>` so both collections can be installed side by side. An explicit
+/// user-supplied slug never falls back and reports the conflict instead.
+fn github_slug_fallback(packs_dir: &Path, slug: &str, owner: &str) -> String {
+    if std::fs::symlink_metadata(packs_dir.join(slug)).is_err() {
+        return slug.to_string();
+    }
+    let alt = sanitize_slug(&format!("{owner}-{slug}"));
+    if validate_mount_name(&alt).is_ok() {
+        alt
+    } else {
+        slug.to_string()
+    }
+}
+
+fn missing_skill_message(kind: &str, repo_ref: Option<&str>, subpath: Option<&str>) -> String {
+    if kind == "github" {
+        if let Some(sub) = subpath.filter(|value| !value.is_empty()) {
+            return format!(
+                "链接指定的子目录「{sub}」中没有找到 SKILL.md，无法作为技能安装。请确认 /tree/<分支>/<子目录>（或 /blob/…/SKILL.md）指向包含 SKILL.md 的技能目录，可打开仓库页面核对目录结构后重试。"
+            );
+        }
+        let repo = repo_ref.unwrap_or("该仓库");
+        return format!(
+            "仓库 {repo} 中没有找到 SKILL.md，无法作为技能或技能包安装。它可能不是技能仓库，或技能位于需要指定的子目录中：可改用 https://github.com/{repo}/tree/<分支>/<子目录> 链接重试；也可以打开仓库页面查看 README 的手动安装说明，把技能下载到本地后用「本地文件夹 / ZIP」安装。"
+        );
+    }
+    "来源中没有找到 SKILL.md，无法作为技能安装；请确认选择的是包含 SKILL.md 的技能目录或压缩包。"
+        .to_string()
+}
+
 pub fn prepare_install(workspace: &Workspace, input: &InstallInput) -> AppResult<PreparedInstall> {
+    prepare_install_with(workspace, input, None)
+}
+
+pub fn prepare_install_with(
+    workspace: &Workspace,
+    input: &InstallInput,
+    observer: Option<&InstallObserver>,
+) -> AppResult<PreparedInstall> {
     let kind = input.kind.trim().to_lowercase();
     if !matches!(kind.as_str(), "folder" | "zip" | "github") {
         return Err(AppError::invalid("来源类型只能是 folder、zip 或 github"));
@@ -432,7 +574,23 @@ pub fn prepare_install(workspace: &Workspace, input: &InstallInput) -> AppResult
             }
             "github" => {
                 let gh = parse_github_url(raw_path)?;
+                let repo_ref = format!("{}/{}", gh.owner, gh.repo);
+                let check_cancel = |observer: Option<&InstallObserver>| -> AppResult<()> {
+                    if observer.map(|item| item.cancelled()).unwrap_or(false) {
+                        Err(cancelled_error())
+                    } else {
+                        Ok(())
+                    }
+                };
+                check_cancel(observer)?;
+                if let Some(item) = observer {
+                    item.phase("resolve");
+                }
                 let (remote_sha, branch) = resolve_github_branch(&gh.owner, &gh.repo, &gh.branch)?;
+                check_cancel(observer)?;
+                if let Some(item) = observer {
+                    item.phase("download");
+                }
                 let zip_path = staging.join("source.zip");
                 let download_url = format!(
                     "https://codeload.github.com/{}/{}/zip/refs/heads/{}",
@@ -440,13 +598,39 @@ pub fn prepare_install(workspace: &Workspace, input: &InstallInput) -> AppResult
                     crate::updates::encode_segment(&gh.repo),
                     crate::updates::encode_segment(&branch)
                 );
-                crate::updates::download_url_to_file(
-                    &download_url,
-                    &zip_path,
-                    crate::updates::MAX_SKILL_ZIP_BYTES,
-                    15,
-                    120,
-                )?;
+                let downloaded = match observer {
+                    Some(obs) => crate::updates::download_url_to_file_with(
+                        &download_url,
+                        &zip_path,
+                        crate::updates::MAX_SKILL_ZIP_BYTES,
+                        15,
+                        120,
+                        |done, total| {
+                            obs.progress(done, total);
+                            !obs.cancelled()
+                        },
+                    ),
+                    None => crate::updates::download_url_to_file(
+                        &download_url,
+                        &zip_path,
+                        crate::updates::MAX_SKILL_ZIP_BYTES,
+                        15,
+                        120,
+                    ),
+                };
+                if let Err(err) = downloaded {
+                    if err.code == crate::error::codes::CANCELLED {
+                        return Err(err);
+                    }
+                    return Err(AppError::io(format!(
+                        "下载 GitHub 仓库失败（{repo_ref}，分支 {branch}）：{}。请确认链接中的仓库可公开访问、分支存在；私有仓库无法匿名下载，可打开仓库页面手动下载后用「本地文件夹 / ZIP」安装。",
+                        err.message
+                    )));
+                }
+                check_cancel(observer)?;
+                if let Some(item) = observer {
+                    item.phase("extract");
+                }
                 let sub = gh.subpath.trim();
                 let extracted = extract_zip_filtered(
                     &zip_path,
@@ -457,7 +641,16 @@ pub fn prepare_install(workspace: &Workspace, input: &InstallInput) -> AppResult
                     MAX_IMPORT_FILES,
                 );
                 let _ = std::fs::remove_file(&zip_path);
-                extracted?;
+                let extracted_count = extracted?;
+                if extracted_count == 0 && !sub.is_empty() {
+                    return Err(AppError::invalid(format!(
+                        "仓库 {repo_ref} 中不存在子目录「{sub}」（或该子目录为空）。请核对 /tree/<分支>/<子目录> 链接中的分支与目录拼写，或打开仓库页面查看目录结构后重试。"
+                    )));
+                }
+                // Plugin-marketplace repos often ship a copy of the root SKILL.md under
+                // skills/<name>/; drop identical single-file copies so the repo installs
+                // as a single 技能 instead of a 技能包 with duplicate children.
+                let _ = prune_duplicate_root_skill_copies(&content);
                 github_fallback = if !sub.is_empty() {
                     sub.split(['/', '\\'])
                         .rfind(|part| !part.is_empty())
@@ -466,7 +659,7 @@ pub fn prepare_install(workspace: &Workspace, input: &InstallInput) -> AppResult
                     Some(gh.repo.clone())
                 };
                 github = Some(GithubSource {
-                    repo: format!("{}/{}", gh.owner, gh.repo),
+                    repo: repo_ref,
                     url: gh.url.clone(),
                     owner: gh.owner.clone(),
                     repo_slug: gh.repo.clone(),
@@ -502,17 +695,13 @@ pub fn prepare_install(workspace: &Workspace, input: &InstallInput) -> AppResult
             find_first_skill_md(&effective)
         };
         let Some(first_md) = first_md else {
-            let message = if kind == "github"
-                && github
-                    .as_ref()
-                    .map(|item| !item.subpath.is_empty())
-                    .unwrap_or(false)
-            {
-                "链接指定的子目录中没有找到 SKILL.md，请检查 /tree/<分支>/<子目录>"
-            } else {
-                "来源中没有找到 SKILL.md，无法作为技能安装"
-            };
-            return Err(AppError::invalid(message));
+            let repo_ref = github.as_ref().map(|item| item.repo.clone());
+            let subpath = github.as_ref().map(|item| item.subpath.clone());
+            return Err(AppError::invalid(missing_skill_message(
+                &kind,
+                repo_ref.as_deref(),
+                subpath.as_deref(),
+            )));
         };
         let raw = std::fs::read_to_string(&first_md).unwrap_or_default();
         let parsed = parse_skill(&raw);
@@ -538,7 +727,20 @@ pub fn prepare_install(workspace: &Workspace, input: &InstallInput) -> AppResult
                 }
             })
             .unwrap_or(fallback_name);
-        let slug = sanitize_slug(&candidate_raw);
+        let mut slug = sanitize_slug(&candidate_raw);
+        if kind == "github"
+            && input
+                .slug
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            && prefer_source_name
+        {
+            if let Some(owner) = github.as_ref().map(|item| item.owner.as_str()) {
+                slug = github_slug_fallback(&workspace.packs_dir, &slug, owner);
+            }
+        }
         validate_mount_name(&slug)?;
         let canonical_effective = std::fs::canonicalize(&effective)?;
         let canonical_content = std::fs::canonicalize(&content)?;
@@ -1080,6 +1282,78 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kind, "bundle");
+    }
+
+    #[test]
+    fn prune_removes_only_identical_single_file_root_skill_copies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let root_md = "---\nname: humanizer\ndescription: rewrite prose\n---\n\n# Humanizer\n";
+        std::fs::write(root.join("SKILL.md"), root_md).unwrap();
+        // Exact copy, only entry in its directory → pruned.
+        std::fs::create_dir_all(root.join("skills").join("humanizer")).unwrap();
+        std::fs::write(root.join("skills/humanizer/SKILL.md"), root_md).unwrap();
+        // Copy with extra assets → kept.
+        std::fs::create_dir_all(root.join("skills").join("with-assets")).unwrap();
+        std::fs::write(root.join("skills/with-assets/SKILL.md"), root_md).unwrap();
+        std::fs::write(root.join("skills/with-assets/notes.txt"), "keep").unwrap();
+        // Different content → kept.
+        std::fs::create_dir_all(root.join("skills").join("other")).unwrap();
+        std::fs::write(
+            root.join("skills/other/SKILL.md"),
+            "---\nname: other\n---\n\n# other\n",
+        )
+        .unwrap();
+
+        let removed = prune_duplicate_root_skill_copies(&root);
+        assert_eq!(removed, 1);
+        assert!(root.join("SKILL.md").is_file());
+        assert!(!root.join("skills/humanizer").exists());
+        assert!(root.join("skills/with-assets/SKILL.md").is_file());
+        assert!(root.join("skills/other/SKILL.md").is_file());
+
+        // Without a root SKILL.md nothing is pruned.
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir_all(plain.join("a")).unwrap();
+        std::fs::create_dir_all(plain.join("b")).unwrap();
+        std::fs::write(plain.join("a").join("SKILL.md"), "same").unwrap();
+        std::fs::write(plain.join("b").join("SKILL.md"), "same").unwrap();
+        assert_eq!(prune_duplicate_root_skill_copies(&plain), 0);
+        assert!(plain.join("a").join("SKILL.md").is_file());
+    }
+
+    #[test]
+    fn missing_skill_messages_guide_users_for_each_source_kind() {
+        let repo = missing_skill_message("github", Some("acme/skills"), Some(""));
+        assert!(repo.contains("acme/skills"));
+        assert!(repo.contains("/tree/<分支>/<子目录>"));
+        assert!(repo.contains("本地文件夹 / ZIP"));
+        let sub = missing_skill_message("github", Some("acme/skills"), Some("skills/demo"));
+        assert!(sub.contains("skills/demo"));
+        assert!(sub.contains("/blob/…/SKILL.md"));
+        let local = missing_skill_message("folder", None, None);
+        assert!(local.contains("包含 SKILL.md 的技能目录或压缩包"));
+    }
+
+    #[test]
+    fn github_slug_falls_back_to_owner_prefix_on_collision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let packs = tmp.path().join("vault").join("_packs");
+        std::fs::create_dir_all(packs.join("agent-skills")).unwrap();
+        assert_eq!(
+            github_slug_fallback(&packs, "agent-skills", "supabase"),
+            "supabase-agent-skills"
+        );
+        assert_eq!(
+            github_slug_fallback(&packs, "fresh-collection", "acme"),
+            "fresh-collection"
+        );
+        // Fallback name itself taken → still returns the fallback; placement reports CONFLICT.
+        assert_eq!(
+            github_slug_fallback(&packs, "agent-skills", "supabase"),
+            "supabase-agent-skills"
+        );
     }
 
     #[test]

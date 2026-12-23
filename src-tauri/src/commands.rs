@@ -7,8 +7,8 @@ use crate::error::{codes, AppError, AppResult};
 use crate::legacy::import_legacy;
 use crate::models::{
     AppUpdateInfo, AutoUpdateResult, BatchResult, Bootstrap, ClearResult, InstallBatchInput,
-    InstallBatchResult, InstallFailure, InstallInput, InstallResult, ListQuery,
-    MetadataImportInput, MetadataImportResult, PackDetail, PackListResponse, Prefs,
+    InstallBatchResult, InstallFailure, InstallInput, InstallJob, InstallJobIdInput, InstallResult,
+    ListQuery, MetadataImportInput, MetadataImportResult, PackDetail, PackListResponse, Prefs,
     ReclassifyResult, ScanStarted, SkillDocument, SkillListResponse, SkillProfileInput,
     SkillProfileResult, SkillUpdateInfo, SkillUpdateResult, SourceProbeInput, SourceProbeResult,
     StartupMetrics, StartupReport, SummaryResult,
@@ -372,6 +372,42 @@ pub async fn install_skills_batch(
     })
     .await
     .map_err(|e| AppError::internal(format!("批量安装技能失败：{e}")))?
+}
+
+#[tauri::command]
+pub fn start_install_jobs(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: InstallBatchInput,
+) -> AppResult<Vec<InstallJob>> {
+    let emit: crate::install_jobs::JobEmitter = std::sync::Arc::new(move |job| {
+        use tauri::Emitter;
+        let _ = app.emit(crate::install_jobs::EVENT_INSTALL_JOB, job);
+    });
+    crate::install_jobs::start_install_jobs(state.inner.clone(), input.inputs, emit)
+}
+
+#[tauri::command]
+pub fn list_install_jobs(state: State<'_, AppState>) -> Vec<InstallJob> {
+    state.inner.install_jobs.list()
+}
+
+#[tauri::command]
+pub fn cancel_install_job(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: InstallJobIdInput,
+) -> AppResult<InstallJob> {
+    let emit: crate::install_jobs::JobEmitter = std::sync::Arc::new(move |job| {
+        use tauri::Emitter;
+        let _ = app.emit(crate::install_jobs::EVENT_INSTALL_JOB, job);
+    });
+    crate::install_jobs::cancel_install_job(&state.inner.install_jobs, &emit, &input.id)
+}
+
+#[tauri::command]
+pub fn clear_finished_install_jobs(state: State<'_, AppState>) -> Vec<InstallJob> {
+    crate::install_jobs::clear_finished_install_jobs(&state.inner.install_jobs)
 }
 
 #[tauri::command]

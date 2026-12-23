@@ -15,6 +15,7 @@ import type {
   InstallBatchResult,
   InstallFailure,
   InstallInput,
+  InstallJob,
   InstallResult,
   ListQuery,
   MetadataImportFailure,
@@ -187,7 +188,7 @@ const SPECIALS: Array<{
     externalDeps: [
       extDep("pip", "python-docx", "ok", {
         why: "读写 .docx 文档与样式",
-        version: "1.3.0",
+        version: "1.3.1",
         command: "pip install python-docx",
         url: "https://pypi.org/project/python-docx/",
       }),
@@ -200,7 +201,7 @@ const SPECIALS: Array<{
     summary:
       "从大纲到成稿的演示文稿技能：支持布局模板、图表、讲稿备注与页码体系，可批量替换母版和配色。适合把研究结论快速整理成结构清晰的汇报幻灯片。",
     risk: "low",
-    version: "v1.3.0",
+    version: "v1.3.1",
     license: "MIT",
     repo: "anthropics/skills",
     skills: ["pptx", "pptx-layout", "pptx-notes"],
@@ -412,7 +413,7 @@ const SPECIALS: Array<{
     summary:
       "中文写作润色技能：去掉生硬的翻译腔与过度对仗，保留作者原意与信息密度。支持文章、脚本与产品文案三种语气模式，并给出修改理由。",
     risk: "none",
-    version: "v1.3.0",
+    version: "v1.3.1",
     license: "MIT",
     repo: "op7418/Humanizer-zh",
     skills: ["humanizer-zh"],
@@ -684,7 +685,84 @@ function buildMockState() {
       },
     } as Record<string, SkillUpdateInfo>,
     appUpdate: null as AppUpdateInfo | null,
+    installJobs: [] as InstallJob[],
   };
+}
+
+const MOCK_JOB_FAILURE_HINT =
+  "可打开仓库页面查看 README 的手动安装说明，或把技能下载到本地后用「安装技能 → 本地文件夹 / ZIP」安装；SkillManager 只检测依赖，不会自动安装任何依赖。";
+
+type InstallJobListener = (job: InstallJob) => void;
+const installJobListeners = new Set<InstallJobListener>();
+const mockInstallInputs = new Map<string, InstallInput>();
+let mockInstallJobSeq = 0;
+let mockInstallWorkerTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function mockSubscribeInstallJobEvents(listener: InstallJobListener): () => void {
+  installJobListeners.add(listener);
+  return () => {
+    installJobListeners.delete(listener);
+  };
+}
+
+function emitMockInstallJob(job: InstallJob) {
+  const snapshot: InstallJob = { ...job };
+  for (const listener of [...installJobListeners]) listener(snapshot);
+}
+
+function scheduleMockInstallWorker() {
+  if (mockInstallWorkerTimer) return;
+  mockInstallWorkerTimer = setTimeout(() => {
+    mockInstallWorkerTimer = null;
+    void runMockInstallQueue();
+  }, 25);
+}
+
+async function runMockInstallQueue(): Promise<void> {
+  const s = getState();
+  for (;;) {
+    const job = s.installJobs.find((item) => item.status === "queued");
+    if (!job) break;
+    job.status = "running";
+    job.startedAt = nowString();
+    job.phase = "解析仓库";
+    job.message = "正在解析 GitHub 链接并探测分支…";
+    emitMockInstallJob(job);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    if (job.status !== "running") continue;
+    job.phase = "下载仓库";
+    job.progress = 0.5;
+    job.message = "正在下载仓库 ZIP…";
+    emitMockInstallJob(job);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    if (job.status !== "running") continue;
+    job.progress = 1;
+    job.phase = "安装并扫描";
+    job.message = "正在写入 vault/_packs 并更新索引…";
+    emitMockInstallJob(job);
+    const input = mockInstallInputs.get(job.id) ?? { kind: job.kind, path: job.source };
+    try {
+      const result = await mockInvoke<InstallResult>("install_skill", { input });
+      job.status = "succeeded";
+      job.phase = "已完成";
+      job.message = `已安装${result.kind === "skill" ? "技能" : "技能包"} ${result.name}（vault/_packs/${result.slug}）`;
+      job.result = result;
+    } catch (error) {
+      const appError =
+        error && typeof error === "object" && "message" in error
+          ? (error as AppError)
+          : makeError("INTERNAL", String(error));
+      job.status = "failed";
+      job.phase = "失败";
+      job.progress = null;
+      job.message = appError.message;
+      job.error = appError;
+      job.hint = MOCK_JOB_FAILURE_HINT;
+    }
+    job.finishedAt = nowString();
+    emitMockInstallJob(job);
+  }
+  if (s.installJobs.some((item) => item.status === "queued")) scheduleMockInstallWorker();
 }
 
 let state: ReturnType<typeof buildMockState> | null = null;
@@ -1032,7 +1110,7 @@ function checkAppUpdateMock(): AppUpdateInfo {
   if (!repo) {
     info = {
       status: "not_configured",
-      currentVersion: "1.3.0",
+      currentVersion: "1.3.1",
       latestVersion: "",
       releaseUrl: "",
       notes: "",
@@ -1045,7 +1123,7 @@ function checkAppUpdateMock(): AppUpdateInfo {
   } else if (repo === "error/network") {
     info = {
       status: "error",
-      currentVersion: "1.3.0",
+      currentVersion: "1.3.1",
       latestVersion: "",
       releaseUrl: "",
       notes: "",
@@ -1056,42 +1134,42 @@ function checkAppUpdateMock(): AppUpdateInfo {
       downloadedPath: null,
     };
   } else if (repo === "demo/update" || repo === "demo/updates") {
-    const tag = "v1.4.0";
+    const tag = "v1.3.2";
     const notes = "## 更新内容\n- 示例：改进挂载与更新体验\n- 示例：修复若干问题";
     info = {
       status: "update_available",
-      currentVersion: "1.3.0",
-      latestVersion: "1.4.0",
+      currentVersion: "1.3.1",
+      latestVersion: "1.3.2",
       releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
       notes,
       publishedAt: "2026-12-20T08:00:00Z",
       assets: [
         {
-          name: "SkillManager_1.4.0_x64-setup.exe",
-          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.4.0_x64-setup.exe`,
+          name: "SkillManager_1.3.2_x64-setup.exe",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.2_x64-setup.exe`,
           size: 5242880,
         },
         {
-          name: "SkillManager_1.4.0_x64-portable.zip",
-          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.4.0_x64-portable.zip`,
+          name: "SkillManager_1.3.2_x64-portable.zip",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.2_x64-portable.zip`,
           size: 4194304,
         },
       ],
       checkedAt,
-      message: "发现新版本 v1.4.0（当前 v1.3.0）",
+      message: "发现新版本 v1.3.2（当前 v1.3.1）",
       downloadedPath: null,
     };
   } else {
     info = {
       status: "up_to_date",
-      currentVersion: "1.3.0",
-      latestVersion: "1.3.0",
+      currentVersion: "1.3.1",
+      latestVersion: "1.3.1",
       releaseUrl: `https://github.com/${repo}/releases/latest`,
       notes: "",
       publishedAt: "",
       assets: [],
       checkedAt,
-      message: "已是最新版本 v1.3.0",
+      message: "已是最新版本 v1.3.1",
       downloadedPath: null,
     };
   }
@@ -1106,7 +1184,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
     case "bootstrap": {
       const selected = s.prefs.selectedAgents;
       const boot: Bootstrap = {
-        version: "1.3.0",
+        version: "1.3.1",
         workspace: {
           configured: true,
           root: s.workspace,
@@ -1623,6 +1701,59 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
       }
       const result: InstallBatchResult = { succeeded, failed };
       return result as T;
+    }
+    case "start_install_jobs": {
+      const input = (args?.input ?? {}) as { inputs?: InstallInput[] };
+      const inputs = Array.isArray(input.inputs) ? input.inputs : [];
+      if (inputs.length === 0) throw makeError("INVALID_ARGUMENT", "请提供至少一个安装来源");
+      const created: InstallJob[] = [];
+      for (const item of inputs) {
+        const job: InstallJob = {
+          id: `install-${Date.now()}-${(mockInstallJobSeq += 1)}`,
+          source: item.path ?? "",
+          kind: item.kind ?? "",
+          status: "queued",
+          phase: "排队中",
+          progress: null,
+          message: "等待开始",
+          error: null,
+          result: null,
+          hint: "",
+          createdAt: nowString(),
+          startedAt: null,
+          finishedAt: null,
+        };
+        mockInstallInputs.set(job.id, item);
+        s.installJobs.push(job);
+        created.push({ ...job });
+        emitMockInstallJob(job);
+      }
+      scheduleMockInstallWorker();
+      return created as T;
+    }
+    case "list_install_jobs": {
+      return s.installJobs.map((job) => ({ ...job })) as T;
+    }
+    case "cancel_install_job": {
+      const input = (args?.input ?? {}) as { id?: string };
+      const job = s.installJobs.find((item) => item.id === input.id);
+      if (!job) throw makeError("NOT_FOUND", `未找到安装任务：${input.id ?? ""}`);
+      if (job.status === "queued" || job.status === "running") {
+        job.status = "cancelled";
+        job.phase = "已取消";
+        job.progress = null;
+        job.message = "安装任务已取消";
+        job.hint = "已清理未完成的临时文件，技能库未被修改。";
+        job.finishedAt = nowString();
+        emitMockInstallJob(job);
+      }
+      return { ...job } as T;
+    }
+    case "clear_finished_install_jobs": {
+      s.installJobs = s.installJobs.filter(
+        (job) => !["succeeded", "failed", "cancelled"].includes(job.status),
+      );
+      return s.installJobs.map((job) => ({ ...job })) as T;
     }
     case "probe_source_metadata": {
       const input = (args?.input ?? {}) as { url: string; branch?: string | null; subpath?: string | null };

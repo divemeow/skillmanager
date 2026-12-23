@@ -47,6 +47,7 @@ pub struct AppStateInner {
     pub core: Mutex<CoreState>,
     pub scan_lock: AtomicBool,
     pub skill_scan_lock: AtomicBool,
+    pub install_jobs: Arc<crate::install_jobs::InstallJobStore>,
     pub app_start: Instant,
     pub data_dir: PathBuf,
     pub trace_file: Option<PathBuf>,

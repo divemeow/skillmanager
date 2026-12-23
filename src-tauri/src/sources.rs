@@ -166,13 +166,24 @@ pub fn parse_github_url(raw: &str) -> AppResult<GithubRef> {
     let mut branch = String::new();
     let mut subpath = String::new();
     if segments.len() > 2 {
-        if segments.len() < 4 || !segments[2].eq_ignore_ascii_case("tree") {
+        let mode = segments[2].to_ascii_lowercase();
+        if mode == "tree" && segments.len() >= 4 {
+            branch = segments[3].clone();
+            subpath = segments[4..].join("/");
+        } else if mode == "blob"
+            && segments.len() >= 5
+            && segments
+                .last()
+                .map(|part| part.eq_ignore_ascii_case("SKILL.md"))
+                .unwrap_or(false)
+        {
+            branch = segments[3].clone();
+            subpath = segments[4..segments.len() - 1].join("/");
+        } else {
             return Err(AppError::invalid(
-                "仅支持仓库地址，或 /tree/<分支>/<子目录> 形式的子目录链接",
+                "仅支持仓库地址、/tree/<分支>/<子目录> 或指向 SKILL.md 的 /blob/<分支>/…/SKILL.md 链接",
             ));
         }
-        branch = segments[3].clone();
-        subpath = segments[4..].join("/");
     }
     let (branch, subpath) = normalize_branch_subpath(&branch, &subpath)?;
     Ok(GithubRef {
@@ -239,6 +250,17 @@ mod tests {
         let git = parse_github_url("https://www.github.com/acme/skills.git/?tab=readme").unwrap();
         assert_eq!(git.repo, "skills");
         assert_eq!(git.url, "https://github.com/acme/skills");
+
+        let blob =
+            parse_github_url("https://github.com/acme/skills/blob/main/skills/demo/SKILL.md")
+                .unwrap();
+        assert_eq!(blob.owner, "acme");
+        assert_eq!(blob.branch, "main");
+        assert_eq!(blob.subpath, "skills/demo");
+
+        let root_blob = parse_github_url("https://github.com/acme/demo/blob/dev/SKILL.md").unwrap();
+        assert_eq!(root_blob.branch, "dev");
+        assert!(root_blob.subpath.is_empty());
     }
 
     #[test]
@@ -246,6 +268,7 @@ mod tests {
         assert!(parse_github_url("https://example.com/acme/skills").is_err());
         assert!(parse_github_url("https://github.com/acme").is_err());
         assert!(parse_github_url("https://github.com/acme/skills/blob/main/x.md").is_err());
+        assert!(parse_github_url("https://github.com/acme/skills/blob/main/README.md").is_err());
         assert!(parse_github_url("https://github.com/acme/skills/tree/main/../etc").is_err());
         assert!(parse_github_url("https://user@github.com/acme/skills").is_err());
         assert!(parse_github_url("ftp://github.com/acme/skills").is_err());

@@ -526,6 +526,31 @@ pub struct InstallResult {
     pub category: String,
 }
 
+/// Background install task (V1.3.1 §16.1). `status` ∈ queued | running | succeeded | failed | cancelled.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallJob {
+    pub id: String,
+    pub source: String,
+    pub kind: String,
+    pub status: String,
+    pub phase: String,
+    pub progress: Option<f64>,
+    pub message: String,
+    pub error: Option<AppError>,
+    pub result: Option<InstallResult>,
+    pub hint: String,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallJobIdInput {
+    pub id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillMetadataImportEntry {

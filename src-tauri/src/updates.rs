@@ -588,6 +588,19 @@ pub(crate) fn download_url_to_file(
     connect_secs: u64,
     read_secs: u64,
 ) -> AppResult<u64> {
+    download_url_to_file_with(url, dest, max_bytes, connect_secs, read_secs, |_, _| true)
+}
+
+/// Streams `url` into `dest`. `on_progress(downloaded, content_length)` runs after every
+/// chunk; returning `false` aborts the transfer (cancellation) and removes the `.part` file.
+pub(crate) fn download_url_to_file_with(
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+    connect_secs: u64,
+    read_secs: u64,
+    on_progress: impl FnMut(u64, Option<u64>) -> bool,
+) -> AppResult<u64> {
     let agent = http_agent(connect_secs, read_secs);
     let response = agent.get(url).call().map_err(|err| match err {
         ureq::Error::Status(code, _) => AppError::io(format!("下载失败：远端返回 HTTP {code}")),
@@ -595,12 +608,30 @@ pub(crate) fn download_url_to_file(
             AppError::io(format!("下载失败：网络不可达（{transport}）"))
         }
     })?;
+    let total_size: Option<u64> = response
+        .header("Content-Length")
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    stream_to_file(
+        response.into_reader(),
+        dest,
+        max_bytes,
+        total_size,
+        on_progress,
+    )
+}
+
+fn stream_to_file(
+    mut reader: impl Read,
+    dest: &Path,
+    max_bytes: u64,
+    total_size: Option<u64>,
+    mut on_progress: impl FnMut(u64, Option<u64>) -> bool,
+) -> AppResult<u64> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let part = dest.with_extension("part");
     let _ = std::fs::remove_file(&part);
-    let mut reader = response.into_reader();
     let mut file = std::fs::File::create(&part)?;
     let mut buffer = [0u8; 64 * 1024];
     let mut total = 0u64;
@@ -613,6 +644,7 @@ pub(crate) fn download_url_to_file(
         }
         total = total.saturating_add(read as u64);
         if total > max_bytes {
+            drop(file);
             let _ = std::fs::remove_file(&part);
             return Err(AppError::io(format!(
                 "下载内容超过上限 {} MB",
@@ -620,10 +652,19 @@ pub(crate) fn download_url_to_file(
             )));
         }
         file.write_all(&buffer[..read])?;
+        if !on_progress(total, total_size) {
+            drop(file);
+            let _ = std::fs::remove_file(&part);
+            return Err(AppError::new(crate::error::codes::CANCELLED, "已取消下载"));
+        }
     }
     file.flush()?;
     drop(file);
     std::fs::rename(&part, dest)?;
+    if !on_progress(total, total_size) {
+        let _ = std::fs::remove_file(dest);
+        return Err(AppError::new(crate::error::codes::CANCELLED, "已取消下载"));
+    }
     Ok(total)
 }
 
@@ -1438,6 +1479,53 @@ mod tests {
         assert!(!is_newer_version("v1.1.0", "1.1.0"));
         assert!(!is_newer_version("1.0.9", "1.1.0"));
         assert!(is_newer_version("2.0.0-beta", "1.9.9"));
+    }
+
+    #[test]
+    fn stream_to_file_reports_progress_and_honours_cancellation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("a.zip");
+        let payload = vec![7u8; 200 * 1024];
+        let mut seen: Vec<(u64, Option<u64>)> = Vec::new();
+        let written = stream_to_file(
+            std::io::Cursor::new(&payload),
+            &dest,
+            1024 * 1024,
+            Some(payload.len() as u64),
+            |done, total| {
+                seen.push((done, total));
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(written, payload.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+        assert!(seen.len() >= 2);
+        assert_eq!(
+            seen.last().copied(),
+            Some((payload.len() as u64, Some(payload.len() as u64)))
+        );
+
+        let dest2 = tmp.path().join("b.zip");
+        let err = stream_to_file(
+            std::io::Cursor::new(&payload),
+            &dest2,
+            1024 * 1024,
+            None,
+            |_, _| false,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, crate::error::codes::CANCELLED);
+        assert!(!dest2.exists());
+        assert!(!dest2.with_extension("part").exists());
+
+        let over = tmp.path().join("c.zip");
+        let err = stream_to_file(std::io::Cursor::new(&payload), &over, 1024, None, |_, _| {
+            true
+        })
+        .unwrap_err();
+        assert_eq!(err.code, crate::error::codes::IO);
+        assert!(!over.with_extension("part").exists());
     }
 
     #[test]

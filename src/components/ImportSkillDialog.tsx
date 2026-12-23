@@ -56,6 +56,7 @@ export default function ImportSkillDialog() {
   const closeImport = useAppStore((s) => s.closeImport);
   const installSkill = useAppStore((s) => s.installSkill);
   const installSkills = useAppStore((s) => s.installSkills);
+  const startInstallJobs = useAppStore((s) => s.startInstallJobs);
 
   const [kind, setKind] = useState<ImportKind>("folder");
   const [text, setText] = useState("");
@@ -108,6 +109,17 @@ export default function ImportSkillDialog() {
     if (sources.length === 0 || busy) return;
     setResult(null);
     const categoryValue = category.trim() || undefined;
+    if (kind === "github") {
+      const inputs: InstallInput[] = sources.map((path) => ({
+        kind,
+        path,
+        slug: sources.length === 1 ? slug.trim() || undefined : undefined,
+        category: categoryValue,
+      }));
+      const started = await startInstallJobs(inputs);
+      if (started) closeImport();
+      return;
+    }
     if (sources.length === 1) {
       const ok = await installSkill({
         kind,
@@ -146,7 +158,7 @@ export default function ImportSkillDialog() {
       ? "只需包含至少一个 SKILL.md；自动过滤 .git、node_modules、__MACOSX，最大 200 MB / 20,000 个文件。"
       : kind === "zip"
         ? "支持一次选择多个 ZIP；每个包自动过滤 .git、node_modules、__MACOSX，拒绝越界路径，最大 200 MB / 20,000 个文件。"
-        : "每行一个 GitHub 仓库链接，也可在链接后附加 /tree/<分支>/<子目录>。应用会下载仓库 ZIP 安装并自动登记来源，便于后续检查更新。";
+        : "每行一个 GitHub 仓库链接，支持 /tree/<分支>/<子目录> 与指向 SKILL.md 的 /blob/ 链接。提交后作为后台任务下载安装，可关闭窗口继续操作，在顶栏「安装任务」查看进度或取消；无法解析的仓库会给出明确提示与手动安装指引。";
 
   return (
     <Dialog open onOpenChange={(next) => !next && !busy && closeImport()}>
@@ -301,7 +313,7 @@ export default function ImportSkillDialog() {
           )}
 
           <div className="rounded-xl border border-border/75 bg-muted/40 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
-            安装完成后会自动增量扫描并选中新技能，并按 SKILL.md 数量判定类型：只有一个 SKILL.md → 技能；整合多个 SKILL.md 的合集仓库 → 技能包（整包由一个总开关挂载）。元数据/官方链接可能为空，可在右侧「编辑资料与依赖」手动填写（含类型修正），或通过顶栏「批量元数据」导入 AI 生成的 JSON。
+            安装完成后会自动增量扫描并选中新技能，并按 SKILL.md 数量判定类型：只有一个 SKILL.md → 技能；整合多个 SKILL.md 的合集仓库 → 技能包（整包由一个总开关挂载）。GitHub 链接以后台任务执行，可在顶栏「安装任务」查看进度或取消；SkillManager 只检测依赖，不会自动安装任何依赖。元数据/官方链接可能为空，可在右侧「编辑资料与依赖」手动填写（含类型修正），或通过顶栏「批量元数据」导入 AI 生成的 JSON。
           </div>
         </div>
 
@@ -311,7 +323,13 @@ export default function ImportSkillDialog() {
           </Button>
           <Button loading={busy} disabled={sources.length === 0} onClick={() => void submit()}>
             <PackagePlus className="size-3.5" aria-hidden="true" />
-            {isBatch ? `安装 ${sources.length} 个技能` : "安装技能"}
+            {kind === "github"
+              ? isBatch
+                ? `后台安装 ${sources.length} 个`
+                : "后台安装"
+              : isBatch
+                ? `安装 ${sources.length} 个技能`
+                : "安装技能"}
           </Button>
         </div>
       </DialogContent>

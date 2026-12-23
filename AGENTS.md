@@ -4,9 +4,9 @@
 
 ## 项目概览
 
-**SkillManager V1.3.0** 是一个 Windows 桌面应用：用一个原生窗口管理本地 AI Agent 技能（`vault/_packs/<slug>/…/SKILL.md`）。顶层目录按 `SKILL.md` 数量分「技能」（1 个）与「技能包」（≥2 个，合集），其内部任意层级的 `SKILL.md` 是「子技能」（数据库/命令内部仍沿用 `packs` 等历史命名）。类型自动判定（`scanner.rs::auto_kind`）、可手动修正（`kind_source=manual` 重扫不覆盖）。每个顶层技能在目标目录只创建一条目录联接，可同时挂载到顶栏多选的多个智能体目标；并提供只读探查、内置/重复跳过、依赖探测、分类与资料编辑、技能安装/更新、应用自更新与启发式安全审计。
+**SkillManager V1.3.1** 是一个 Windows 桌面应用：用一个原生窗口管理本地 AI Agent 技能（`vault/_packs/<slug>/…/SKILL.md`）。顶层目录按 `SKILL.md` 数量分「技能」（1 个）与「技能包」（≥2 个，合集），其内部任意层级的 `SKILL.md` 是「子技能」（数据库/命令内部仍沿用 `packs` 等历史命名）。类型自动判定（`scanner.rs::auto_kind`）、可手动修正（`kind_source=manual` 重扫不覆盖）。每个顶层技能在目标目录只创建一条目录联接，可同时挂载到顶栏多选的多个智能体目标；并提供只读探查、内置/重复跳过、依赖探测、分类与资料编辑、技能安装/更新、应用自更新与启发式安全审计。
 
-- **唯一真理源**：`SPEC.md`（条款编号如 §4.4、§6.2；V1.1.0 / V1.2.0 / V1.3.0 增量规格见 §13 / §14 / §15，冲突时以 §15 为准）。代码是生成物。
+- **唯一真理源**：`SPEC.md`（条款编号如 §4.4、§6.2；V1.1.0 / V1.2.0 / V1.3.0 / V1.3.1 增量规格见 §13 / §14 / §15 / §16，冲突时以 §16 为准）。代码是生成物。
 - **AI 辅助声明**：本项目代码由 AI 辅助生成（DeepSeek V4.1 Flash 1214 + Claude 客户端 / Claude Code），并经维护者审阅、测试与验证；详见 `README.md`。
 - **开源协议**：MIT OR Apache-2.0 双协议（`LICENSE-MIT`、`LICENSE-APACHE`），`package.json` / `Cargo.toml` 的 `license` 字段同步保持一致。
 - **历史诊断**：`DIAGNOSIS.md` 解释了为什么重写、为什么这样分层。
@@ -26,7 +26,8 @@ Rust 后端（src-tauri/src/）—— 唯一安全边界
   mounts.rs       单目录挂载（顶层联接）；重复/内置预检跳过；依赖先序、幂等、回滚、拒绝覆盖
   probe.rs        只读探查内置/插件/已有技能 + 重复检测（规范化 SHA-256）+ 只读文档读取
   runtime_deps.rs 本机运行环境依赖探测（PATH/_deps/Python importlib.metadata/浏览器/账号）
-  install.rs      文件夹/多 ZIP/GitHub 安全导入（zip-slip 拒绝、staging、批量、原子 rename）
+  install.rs      文件夹/多 ZIP/GitHub 安全导入（zip-slip 拒绝、staging、批量、原子 rename、进度/取消观察者、重复副本去重）
+  install_jobs.rs 后台安装任务（单工作线程队列、阶段/进度、取消、install-job:update 事件）
   sources.rs      GitHub/官网来源链接解析与校验
   updates.rs      技能更新（GitHub Atom + codeload zip + 备份替换）、应用自更新与 GitHub 仓库元数据探查
   legacy.rs       首次空库只读导入 V0.1.8 JSON 元数据（也识别 _archive/legacy-v0.1.8/）
@@ -144,10 +145,10 @@ npm run tauri dev          # 开发运行（无 Tauri 时可用 npm run dev 在�
 ## 常见改动入口
 
 - **新增 IPC 命令**：`commands.rs` 写薄封装（网络/重操作使用 `spawn_blocking`，不持锁过久）→ `lib.rs` 注册 → `src/lib/types.ts` + `api.ts` → store → 测试 → SPEC §4.6/§13。
-- **新增扫描字段**：`scanner.rs` → `db.rs` schema/upsert/查询 → models → 前端类型/UI → 测试。注意 `user_version` 与 `migrate_schema`（V1.0 → V1.3 均为原地 ALTER TABLE + 回填，不删库）。
+- **新增扫描字段**：`scanner.rs` → `db.rs` schema/upsert/查询 → models → 前端类型/UI → 测试。注意 `user_version` 与 `migrate_schema`（V1.0 → V1.3.0 均为原地 ALTER TABLE + 回填，不删库）。
 - **新增审计规则**：`audit.rs`（含测试与脱敏）→ SPEC §4.5 → `SecurityPanel` 展示会自动读取 `ruleId/title/severity`。
 - **运行环境依赖**：`runtime_deps.rs::EXT` 注册表（`slug/kind/name/why`）+ `install_command`/`resolve_url` 映射；不执行安装、不修改系统。
 - **分类/标签**：`classify.rs::CATEGORIES`、`LEGACY_CATEGORY`、`KEYWORD_RULES`；同步测试与 SPEC §13.6。
-- **新增界面面板**：放 `src/components/`，体积较大用 `React.lazy` 并在 App 的 Suspense 中按需挂载；`npm run size` 验证首屏预算（当前 6 个懒加载 chunk 计入 `check-bundle.mjs` 列表）。
+- **新增界面面板**：放 `src/components/`，体积较大用 `React.lazy` 并在 App 的 Suspense 中按需挂载；`npm run size` 验证首屏预算（当前 7 个懒加载 chunk 计入 `check-bundle.mjs` 列表，含 `InstallJobsDialog`）。
 - **来源链接与元数据导入**：GitHub/普通官网链接统一由 `sources.rs::resolve_source_fields` 校验规范化；`update_skill_profile` 的可选 `metadata` 与 `import_skill_metadata` 的条目都走同一套分类/标签/依赖/来源校验，错误按条目隔离；批量安装见 `install::prepare_install` + `finish_prepared_batch`（网络准备不持核心锁）。
 - **发布**：更新三处版本号（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`）与 `scripts/verify-release.mjs` 的版本断言 → CHANGELOG → `npm run tauri build` → `package:portable` → `verify:release` → git tag。

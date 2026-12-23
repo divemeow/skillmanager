@@ -20,6 +20,7 @@ const SettingsDialog = lazy(() => import("./components/SettingsDialog"));
 const ProbePanel = lazy(() => import("./components/ProbePanel"));
 const ImportSkillDialog = lazy(() => import("./components/ImportSkillDialog"));
 const MetadataImportDialog = lazy(() => import("./components/MetadataImportDialog"));
+const InstallJobsDialog = lazy(() => import("./components/InstallJobsDialog"));
 
 function BootSplash() {
   return (
@@ -81,6 +82,7 @@ export default function App() {
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const importOpen = useAppStore((s) => s.importOpen);
   const metadataOpen = useAppStore((s) => s.metadataOpen);
+  const jobsOpen = useAppStore((s) => s.jobsOpen);
   const probeOpen = useAppStore((s) => s.probeOpen);
 
   useEffect(() => {
@@ -212,6 +214,11 @@ export default function App() {
       {metadataOpen && (
         <Suspense fallback={null}>
           <MetadataImportDialog />
+        </Suspense>
+      )}
+      {jobsOpen && (
+        <Suspense fallback={null}>
+          <InstallJobsDialog />
         </Suspense>
       )}
       {probeOpen && (

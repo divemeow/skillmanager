@@ -7,6 +7,7 @@ pub mod deps;
 pub mod error;
 pub mod frontmatter;
 pub mod install;
+pub mod install_jobs;
 pub mod legacy;
 pub mod models;
 pub mod mounts;
@@ -91,6 +92,7 @@ pub fn run() {
                 core: Mutex::new(core),
                 scan_lock: AtomicBool::new(false),
                 skill_scan_lock: AtomicBool::new(false),
+                install_jobs: Arc::new(crate::install_jobs::InstallJobStore::new()),
                 app_start,
                 data_dir,
                 trace_file: builder_trace,
@@ -125,6 +127,10 @@ pub fn run() {
             commands::update_prefs,
             commands::install_skill,
             commands::install_skills_batch,
+            commands::start_install_jobs,
+            commands::list_install_jobs,
+            commands::cancel_install_job,
+            commands::clear_finished_install_jobs,
             commands::probe_source_metadata,
             commands::import_skill_metadata,
             commands::read_metadata_file,

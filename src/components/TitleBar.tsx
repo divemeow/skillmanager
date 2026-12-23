@@ -2,6 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Braces,
   FolderOpen,
+  ListTodo,
   Minus,
   PackagePlus,
   RefreshCw,
@@ -37,7 +38,11 @@ export function TitleBar() {
   const rescan = useAppStore((s) => s.rescan);
   const openImport = useAppStore((s) => s.openImport);
   const openMetadataImport = useAppStore((s) => s.openMetadataImport);
+  const openJobs = useAppStore((s) => s.openJobs);
+  const installJobs = useAppStore((s) => s.installJobs);
   const openSettings = useAppStore((s) => s.openSettings);
+
+  const activeJobCount = installJobs.filter((job) => job.status === "queued" || job.status === "running").length;
 
   const scanning = scan.state === "scanning";
   const rescanPending = Boolean(pending[pendingKey("rescan")]);
@@ -194,6 +199,26 @@ export function TitleBar() {
                 >
                   <Braces className="size-3.5" aria-hidden="true" />
                   批量元数据
+                </Button>
+              </Tip>
+              <Tip label="查看后台安装任务：进度、结果与取消" side="bottom">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1.5 px-2.5 text-xs"
+                  onClick={openJobs}
+                  aria-label="安装任务"
+                >
+                  <ListTodo className="size-3.5" aria-hidden="true" />
+                  安装任务
+                  {activeJobCount > 0 && (
+                    <span
+                      data-testid="install-job-active-count"
+                      className="ml-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 font-tabular text-[10px] font-semibold text-primary-foreground"
+                    >
+                      {activeJobCount}
+                    </span>
+                  )}
                 </Button>
               </Tip>
             </>

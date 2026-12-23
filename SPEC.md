@@ -1,9 +1,9 @@
-# SkillManager V1.3.0 规格说明书（SPEC）
+# SkillManager V1.3.1 规格说明书（SPEC）
 
-> 状态：V1.3.0 增量已锁定（V1.0.0 基线 + §13 / §14 / §15 增补）  
+> 状态：V1.3.1 增量已锁定（V1.0.0 基线 + §13 / §14 / §15 / §16 增补）  
 > 生效日期：2026-12-23（V1.0.0 基线 2026-12-19）  
 > 规格地位：**文档即源码。SPEC 是唯一真实数据源。** 任何实现必须先能追溯到本文件中的条款；实现需要偏离时，先修改本 SPEC、写明理由与影响，再改代码。  
-> **优先级：§15 是 V1.3.0 的增量规格，与前文（含 §13 / §14）冲突时一律以 §15 为准；§14 优先于 §13，§13 仍优先于 §1–§11。**  
+> **优先级：§16 是 V1.3.1 的增量规格，与前文（含 §13 / §14 / §15）冲突时一律以 §16 为准；§15 优先于 §14，§14 优先于 §13，§13 仍优先于 §1–§11。**  
 > 诊断依据：`DIAGNOSIS.md`（阶段 0 输出）
 
 ---
@@ -472,6 +472,7 @@ npm run bench:ui
 | 2026-12-20 | 1.1.0 | 新增 §13（优先级最高）：数据驻留安装目录并迁移旧 AppData DB；去掉「技能包」概念、单目录挂载与子技能折叠树；顶栏多选目标与设置界面；只读探查/内置与重复检测；运行环境依赖探测与安装指引；分类体系/适用标签/资料与依赖编辑；文件夹/ZIP 安装技能；技能来源更新；应用自更新（默认关闭、空闲检查、不拖慢启动）；工作目录归档整理与 v1.1.0 发布 |
 | 2026-12-20 | 1.2.0 | 新增 §14（优先级最高）：ZIP 多选与批量安装（`install_skills_batch`）；技能元数据/官方链接编辑与 schema v3 回填；批量元数据 JSON 导入与 AI 提示词；GitHub 仓库链接安装（`kind=github`）；从 GitHub 链接探查仓库级基础元数据；v1.2.0 发布与自更新验证 |
 | 2026-12-23 | 1.3.0 | 新增 §15（优先级最高）：重新引入「技能包」作为**类型标签**（`kind=skill/bundle`，schema v4 + `kind_source`），按 SKILL.md 布局自动判定、可手动/批量导入修正且重扫不覆盖；安装结果与列表/详情/编辑界面区分技能与技能包；元数据 AI 提示词按类型分别指导整包/单技能概述。**修订 §13 的「不再使用技能包概念」**：理由——GitHub 上大量仓库是多技能合集，与单技能仓库不加区分会误导安装与元数据生成；技能包只是类型标签，挂载模型不变（仍一条顶层联接 + 总开关，§13.3 不变更） |
+| 2026-12-23 | 1.3.1 | 新增 §16（优先级最高）：GitHub 链接安装改为后台异步任务（`start_install_jobs` / `list_install_jobs` / `cancel_install_job` / `clear_finished_install_jobs` + `install-job:update` 事件 + 顶栏「安装任务」入口与进度/取消 UI），不再用模态框阻塞页面；GitHub 解析增强（`/blob/<分支>/…/SKILL.md` 链接、单技能仓库根 SKILL.md 重复副本去重、无可解析 SKILL.md/下载失败时给出明确提示与手动安装引导）；版本号规则改为每次更新递增 0.0.1（1.3.0 → 1.3.1：patch 位 +1） |
 
 ---
 
@@ -688,3 +689,42 @@ npm run bench:ui
 - `npm run verify:web` 通过；store/mock 同步支持 `metadata.kind` 与 `InstallResult.kind`。
 - 版本号三处一致为 `1.3.0`（`scripts/verify-release.mjs` 断言同步）；`CHANGELOG.md` 增加 `1.3.0 - 2026-12-23`；Git 标签 `v1.3.0`；GitHub Release v1.3.0 含 NSIS 安装器、便携 zip 与 SHA256SUMS。
 - 真实更新验证：在已安装的 `D:\APP\SkillManager`（v1.2.0）上通过应用内「设置 → 应用更新」检查到 v1.3.0、下载安装器并执行自动更新，验证更新后版本为 1.3.0、`data/` 数据保留且旧库自动迁移到 schema v4（类型回填正确）。
+
+---
+
+## 16. V1.3.1 增量规格（2026-12-23，优先级最高）
+
+> 需求来源：用户反馈通过 GitHub 链接安装 skill / 技能包时，点击安装后模态框让页面持续停留且无法操作；GitHub 上单技能仓库与多技能合集仓库结构各异，需要增强解析、安装兼容性，并在无法安装时给出明确提示与自行安装引导。**版本号规则（自本版起）**：每次版本更新在上一版本基础上递增 `0.0.1`（patch 位 +1）：1.3.0 → 1.3.1 → 1.3.2 → … → 1.3.10。
+
+### 16.1 GitHub 安装后台任务
+
+- **新命令 `start_install_jobs({ inputs: [InstallInput] }) -> [InstallJob]`**：校验 workspace 存在与输入非空后立即返回（每个输入一个 `queued` 任务，`id = install-<millis>-<seq>`），不等待下载；后台单工作线程按创建顺序串行处理排队任务。阶段：`resolve`（解析链接/探测分支）→ `download`（codeload ZIP，带进度）→ `extract`（解压并校验 SKILL.md）→ `install`（写入 `vault/_packs` + 扫描 + 挂载收敛）。网络准备阶段不持核心数据库锁；`install` 阶段复用 `install_prepared_single`（短暂持核心锁）。工作线程退出与新增任务之间存在竞态时，入队方/工作线程通过 `worker_running` 原子标志 + 退出后复检重新拉起，任何 `queued` 任务都不会丢失。
+- **`InstallJob` DTO**（camelCase）：`{ id, source, kind, status: queued|running|succeeded|failed|cancelled, phase, progress: number|null, message, error: AppError|null, result: InstallResult|null, hint, createdAt, startedAt, finishedAt }`。`progress` 仅在可得知总大小（`Content-Length`）时为 0–1；`hint` 为失败/取消时的引导文案（成功为空字符串）。
+- **事件 `install-job:update`**：payload 为 `InstallJob`；每次状态、阶段或进度变化推送；下载进度节流（≥150 ms 一次或下载完成时）。
+- **新命令**：`list_install_jobs() -> [InstallJob]`；`cancel_install_job({ id }) -> InstallJob`；`clear_finished_install_jobs() -> [InstallJob]`（只移除 `succeeded/failed/cancelled` 终态任务，进行中/排队任务保留）。
+- **取消语义**：`cancel_install_job` 置任务取消标志；`queued` 任务立即标记 `cancelled`；`running` 任务在下载分块循环（`updates::download_url_to_file_with(..., on_progress(done,total) -> bool)` 返回 false 即中止并删除 `.part`）与阶段边界检测到取消后清理 staging 并标记 `cancelled`。内部取消以错误码 `CANCELLED` 传达（`error.rs::codes::CANCELLED`），任务状态记为 `cancelled` 而非 `failed`。进入 `install`（DB 写入）阶段后不再响应取消，任务会完成或失败。
+- **前端 UI**：
+  - 「安装技能」对话框的 GitHub 链接来源提交后调用 `startInstallJobs`，立即关闭对话框并提示「已创建 N 个后台安装任务」，页面保持可操作；本地文件夹 / ZIP 来源维持既有同步安装流程（`install_skill` / `install_skills_batch` 命令保持不变）。
+  - 顶栏新增「安装任务」按钮（`aria-label="安装任务"`，进行中任务数 >0 时显示数量徽标），打开懒加载 `InstallJobsDialog`（第 7 个懒加载 chunk，`check-bundle.mjs` 同步）：逐条展示来源、状态徽章（排队中/进行中：phase + 进度条/已完成：技能或技能包与子技能数/失败：错误信息 + hint + 「打开仓库页面」按钮/已取消）、排队中/进行中任务的「取消」按钮、「清除已完成」按钮。
+  - 任务进入终态时前端 `handleInstallJobUpdate` 去重处理：成功 → 成功 toast + 刷新 bootstrap 与列表（不抢当前选中焦点）；失败 → 错误 toast（包含错误信息与 hint）；取消 → 信息 toast。Mock 运行时（无事件总线）由 `start_install_jobs` 同步完成任务并返回终态任务，store 对返回结果按同一路径处理。
+  - 启动时 `init` 同步调用 `list_install_jobs` 以恢复任务列表显示。
+
+### 16.2 GitHub 仓库解析与安装兼容性
+
+- **`/blob/` 链接**：`sources::parse_github_url` 额外接受 `https://github.com/owner/repo/blob/<分支>/…/SKILL.md`，规范化为 `branch=<分支>`、`subpath=<SKILL.md 所在目录>`（与 `/tree/<分支>/<目录>` 等价）；指向其它文件的 `/blob/` 链接仍返回 `INVALID_ARGUMENT`。
+- **单技能仓库去重**：GitHub 来源解压后，若根目录存在 `SKILL.md`，且嵌套目录中存在与该根文件**字节完全一致**、且该目录树只含这一个文件的 `SKILL.md` 副本（例如 `blader/humanizer` 同时在根目录与 `skills/humanizer/` 发布同一份文件），安装前从暂存内容移除该副本目录及其变空的祖先目录；使此类仓库按「技能」而非「2 个子技能的技能包」安装。仅作用于 `kind=github` 的暂存内容，不触碰本地文件夹/ZIP 来源与技能库已有内容。
+- **同名仓库目录回退**：GitHub 来源的目录名来自仓库名/子目录名（无根 `SKILL.md`、未手动指定 `slug`）且目标目录已存在时，自动改用 `<owner>-<目录名>`（如 `supabase-agent-skills`），使多个同名合集仓库（`addyosmani/agent-skills`、`supabase/agent-skills`、`vercel-labs/agent-skills`）可以并存安装；手动指定的 `slug` 不回退，仍返回 `CONFLICT`。
+- **失败提示与引导**（`install.rs` 错误文案，任务失败时作为 `error.message` 展示，同时 `hint` 给出统一引导）：
+  - 仓库内无 `SKILL.md`：说明无法作为技能/技能包安装，并提示可改用 `https://github.com/owner/repo/tree/<分支>/<子目录>` 链接，或打开仓库页面按 README 手动下载后用「本地文件夹 / ZIP」安装。
+  - `/tree/` 子目录不存在或为空：提示核对分支与子目录；子目录无 `SKILL.md`：提示 `/tree/` 应指向包含 SKILL.md 的技能目录。
+  - 下载失败：附带 `owner/repo` 与分支上下文；HTTP 404 等提示仓库可能不存在、为私有仓库或分支有误。
+  - 失败任务的统一 `hint`：`可打开仓库页面查看 README 的手动安装说明，或把技能下载到本地后用「安装技能 → 本地文件夹 / ZIP」安装；SkillManager 只检测依赖，不会自动安装任何依赖。`
+- **依赖边界**：SkillManager 仅做依赖探测与安装指引（`runtime_deps.rs`），任何安装流程均不执行依赖安装；本增量不新增任何依赖安装能力。
+- **验证仓库**（`npm run e2e` 外的真实网络验证，2026-12-23）：`mattpocock/skills`（`skills/<领域>/<名称>/SKILL.md` 多层合集 → 技能包）、`addyosmani/agent-skills`（`skills/<名称>/SKILL.md` → 技能包）、`vercel-labs/agent-skills`（`skills/<名称>/SKILL.md` → 技能包）、`blader/humanizer`（根 `SKILL.md` + 重复副本 → 去重后技能）、`supabase/agent-skills`（`skills/<名称>/SKILL.md` → 技能包）。
+
+### 16.3 V1.3.1 验收
+
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` 通过；新增测试：任务排队→成功/失败/取消状态流转（本地文件夹来源，不联网）、取消排队任务、清除终态任务、`/blob/…/SKILL.md` 链接规范化与其它 blob 链接拒绝、根 SKILL.md 重复副本去重（humanizer 布局）与无 SKILL.md 仓库的引导文案、下载进度取消回调。
+- `npm run verify:web` 通过；新增 store 测试：GitHub 链接经 `startInstallJobs` 异步创建任务并完成、失败任务带 hint、取消任务；`check-bundle.mjs` 断言 7 个懒加载 chunk（含 `InstallJobsDialog`）。
+- 版本号三处一致为 `1.3.1`（`scripts/verify-release.mjs` 断言同步）；`CHANGELOG.md` 增加 `1.3.1 - 2026-12-23`；Git 标签 `v1.3.1`；GitHub Release v1.3.1 含 NSIS 安装器、便携 zip 与 SHA256SUMS。
+- 真实验证：以 5 个指定仓库链接在隔离环境逐个验证「解析→下载→安装→类型判定」（4 个技能包 + humanizer 技能），并额外验证一个无 SKILL.md 的仓库给出明确提示与引导；在已安装的 `D:\APP\SkillManager`（v1.3.0）上通过应用内「设置 → 应用更新」检查到 v1.3.1、下载并退出安装，验证更新后版本为 1.3.1、`data/` 数据保留。

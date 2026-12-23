@@ -13,6 +13,8 @@ import type {
   InstallBatchInput,
   InstallBatchResult,
   InstallInput,
+  InstallJob,
+  InstallJobIdInput,
   InstallResult,
   ListQuery,
   MetadataImportInput,
@@ -149,6 +151,20 @@ export const api = {
       input: { inputs } satisfies InstallBatchInput,
     }),
 
+  startInstallJobs: (inputs: InstallInput[]) =>
+    call<InstallJob[]>("start_install_jobs", {
+      input: { inputs } satisfies InstallBatchInput,
+    }),
+
+  listInstallJobs: () => call<InstallJob[]>("list_install_jobs"),
+
+  cancelInstallJob: (id: string) =>
+    call<InstallJob>("cancel_install_job", {
+      input: { id } satisfies InstallJobIdInput,
+    }),
+
+  clearFinishedInstallJobs: () => call<InstallJob[]>("clear_finished_install_jobs"),
+
   probeSourceMetadata: (input: SourceProbeInput) =>
     call<SourceProbeResult>("probe_source_metadata", {
       input,
@@ -234,6 +250,26 @@ export async function subscribeScanEvents(handlers: ScanEventHandlers): Promise<
   return () => {
     for (const unlisten of unlisteners) unlisten();
   };
+}
+
+export interface InstallJobEventHandlers {
+  onUpdate?: (payload: InstallJob) => void;
+}
+
+export async function subscribeInstallJobEvents(
+  handlers: InstallJobEventHandlers,
+): Promise<() => void> {
+  if (!isTauriRuntime() && (import.meta.env.DEV || import.meta.env.VITE_USE_MOCK === "1")) {
+    const { mockSubscribeInstallJobEvents } = await import("./mock");
+    return mockSubscribeInstallJobEvents((job) => handlers.onUpdate?.(job));
+  }
+  if (!isTauriRuntime()) {
+    return () => undefined;
+  }
+  const unlisten = await listen<InstallJob>("install-job:update", (e) =>
+    handlers.onUpdate?.(e.payload),
+  );
+  return () => unlisten();
 }
 
 export interface SkillUpdateEventHandlers {

@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-import { api } from "@/lib/api";
+import { api, subscribeInstallJobEvents } from "@/lib/api";
 import type {
   AgentInfo,
   AgentProbe,
@@ -15,6 +15,7 @@ import type {
   FilterMode,
   InstallBatchResult,
   InstallInput,
+  InstallJob,
   MetadataImportResult,
   PackDetail,
   PackListItem,
@@ -130,6 +131,23 @@ const EMPTY_SCAN: SkillScanState = {
   last: null,
 };
 
+export const TERMINAL_JOB_STATUSES = new Set(["succeeded", "failed", "cancelled"]);
+
+function mergeInstallJob(list: InstallJob[], job: InstallJob): InstallJob[] {
+  const index = list.findIndex((item) => item.id === job.id);
+  if (index >= 0) {
+    const existing = list[index];
+    const existingIsNewer =
+      TERMINAL_JOB_STATUSES.has(existing.status) ||
+      (!TERMINAL_JOB_STATUSES.has(job.status) && Boolean(existing.startedAt) && !job.startedAt);
+    if (existingIsNewer) return list;
+    const next = list.slice();
+    next[index] = job;
+    return next;
+  }
+  return [...list, job];
+}
+
 interface AppStore {
   booted: boolean;
   bootError: string | null;
@@ -176,6 +194,8 @@ interface AppStore {
   probesError: string | null;
   skillScan: SkillScanState;
   appUpdate: AppUpdateInfo | null;
+  installJobs: InstallJob[];
+  jobsOpen: boolean;
 
   init: () => Promise<void>;
   retryInit: () => Promise<void>;
@@ -201,6 +221,12 @@ interface AppStore {
   reclassifyAll: () => Promise<void>;
   installSkill: (input: InstallInput) => Promise<boolean>;
   installSkills: (inputs: InstallInput[]) => Promise<InstallBatchResult | null>;
+  startInstallJobs: (inputs: InstallInput[]) => Promise<boolean>;
+  openJobs: () => void;
+  closeJobs: () => void;
+  cancelInstallJob: (id: string) => Promise<void>;
+  clearFinishedJobs: () => Promise<void>;
+  handleInstallJobUpdate: (job: InstallJob) => Promise<void>;
   importMetadata: (json: string) => Promise<MetadataImportResult | null>;
   openSettings: () => Promise<void>;
   closeSettings: () => void;
@@ -240,6 +266,7 @@ interface AppStore {
 }
 
 let initPromise: Promise<void> | null = null;
+let installJobsSubscribed = false;
 let listSeq = 0;
 let detailSeq = 0;
 let docSeq = 0;
@@ -364,7 +391,7 @@ export const useAppStore = create<AppStore>((set, get) => {
   const store: AppStore = {
     booted: false,
     bootError: null,
-    version: "1.3.0",
+    version: "1.3.1",
     workspace: null,
     dataDir: "",
     agents: [],
@@ -417,16 +444,32 @@ export const useAppStore = create<AppStore>((set, get) => {
     probesError: null,
     skillScan: EMPTY_SCAN,
     appUpdate: null,
+    installJobs: [],
+    jobsOpen: false,
 
     init: async () => {
       if (initPromise) return initPromise;
       initPromise = (async () => {
+        if (!installJobsSubscribed) {
+          installJobsSubscribed = true;
+          subscribeInstallJobEvents({
+            onUpdate: (job) => {
+              void useAppStore.getState().handleInstallJobUpdate(job);
+            },
+          }).catch(() => undefined);
+        }
         const t0 = typeof performance !== "undefined" ? performance.now() : 0;
         try {
           const boot = await api.bootstrap();
           applyBootstrap(boot);
           set({ booted: true, bootError: null });
           if (boot.workspace.configured) {
+            try {
+              const jobs = await api.listInstallJobs();
+              if (jobs.length) set({ installJobs: jobs });
+            } catch {
+              // Background job history is optional at boot.
+            }
             await get().loadListNow();
             const first =
               get().packs.find((pack) => pack.kind !== "companion" && pack.skillCount > 0) ??
@@ -864,6 +907,99 @@ export const useAppStore = create<AppStore>((set, get) => {
         return null;
       } finally {
         set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    startInstallJobs: async (inputs) => {
+      const key = pendingKey("installJobsStart");
+      if (get().pending[key]) return false;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const jobs = await api.startInstallJobs(inputs);
+        if (jobs.length === 0) return false;
+        const immediate = jobs.filter((job) => TERMINAL_JOB_STATUSES.has(job.status));
+        const active = jobs.filter((job) => !TERMINAL_JOB_STATUSES.has(job.status));
+        if (active.length > 0) {
+          set((state) => ({
+            installJobs: active.reduce(mergeInstallJob, state.installJobs),
+            jobsOpen: true,
+          }));
+          get().addToast(
+            "info",
+            `已创建 ${jobs.length} 个后台安装任务`,
+            "可在顶栏「安装任务」查看进度或取消；安装期间页面可正常操作。",
+          );
+        } else {
+          set({ jobsOpen: true });
+        }
+        // A backend that completes jobs synchronously returns terminal snapshots;
+        // feed them through the same update path as background events.
+        for (const job of immediate) await get().handleInstallJobUpdate(job);
+        return true;
+      } catch (error) {
+        get().addToast("error", "创建安装任务失败", errorMessage(error));
+        return false;
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    openJobs: () => set({ jobsOpen: true }),
+    closeJobs: () => set({ jobsOpen: false }),
+
+    cancelInstallJob: async (id) => {
+      const key = pendingKey("installJobCancel", id);
+      if (get().pending[key]) return;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const job = await api.cancelInstallJob(id);
+        await get().handleInstallJobUpdate(job);
+      } catch (error) {
+        get().addToast("error", "取消安装任务失败", errorMessage(error));
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    clearFinishedJobs: async () => {
+      try {
+        const jobs = await api.clearFinishedInstallJobs();
+        set({ installJobs: jobs });
+      } catch (error) {
+        get().addToast("error", "清除安装任务失败", errorMessage(error));
+      }
+    },
+
+    handleInstallJobUpdate: async (job) => {
+      const previous = get().installJobs.find((item) => item.id === job.id);
+      set((state) => ({ installJobs: mergeInstallJob(state.installJobs, job) }));
+      if (!TERMINAL_JOB_STATUSES.has(job.status)) return;
+      if (previous && previous.status === job.status) return;
+      if (job.status === "succeeded") {
+        const result = job.result;
+        const label = result ? packKindLabel(result.kind) : "技能";
+        get().addToast(
+          "success",
+          result ? `已安装${label} ${result.name}` : "后台安装任务完成",
+          result
+            ? `位置 vault/_packs/${result.slug} · 分类：${result.category} · ${
+                result.kind === "skill"
+                  ? "单技能"
+                  : `含 ${result.subSkills} 个子技能，可用总开关整体挂载`
+              }`
+            : job.message,
+        );
+        await get().refreshBootstrap();
+        await get().loadListNow({ silent: true });
+        if (result && get().selectedSlug === result.slug) await get().refreshDetail();
+      } else if (job.status === "failed") {
+        get().addToast(
+          "error",
+          "后台安装任务失败",
+          [job.error?.message ?? job.message, job.hint].filter(Boolean).join(" "),
+        );
+      } else if (job.status === "cancelled") {
+        get().addToast("info", "安装任务已取消", job.message);
       }
     },
 
