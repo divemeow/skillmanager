@@ -286,7 +286,10 @@ export default function ImportSkillDialog() {
             <div className="space-y-1.5 rounded-xl border border-border/75 bg-background/45 p-3 text-[11.5px] leading-relaxed">
               {result.succeeded.length > 0 && (
                 <div className="text-success">
-                  已安装 {result.succeeded.length} 个：{result.succeeded.map((item) => item.slug).join("、")}
+                  已安装 {result.succeeded.length} 个：
+                  {result.succeeded
+                    .map((item) => `${item.slug}（${item.kind === "skill" ? "技能" : "技能包"}）`)
+                    .join("、")}
                 </div>
               )}
               {result.failed.map((item, index) => (
@@ -298,7 +301,7 @@ export default function ImportSkillDialog() {
           )}
 
           <div className="rounded-xl border border-border/75 bg-muted/40 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
-            安装完成后会自动增量扫描并选中新技能。新安装的技能的元数据/官方链接可能为空，可在右侧「编辑资料与依赖」手动填写，或通过顶栏「批量元数据」导入 AI 生成的 JSON。
+            安装完成后会自动增量扫描并选中新技能，并按 SKILL.md 数量判定类型：只有一个 SKILL.md → 技能；整合多个 SKILL.md 的合集仓库 → 技能包（整包由一个总开关挂载）。元数据/官方链接可能为空，可在右侧「编辑资料与依赖」手动填写（含类型修正），或通过顶栏「批量元数据」导入 AI 生成的 JSON。
           </div>
         </div>
 

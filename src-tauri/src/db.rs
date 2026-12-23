@@ -20,7 +20,7 @@ use crate::paths::{escape_like, quote_fts};
 use crate::scanner::{assign_mounts, ScanOutcome, ScannedPack};
 use crate::sources::{normalize_branch_subpath, resolve_source_fields};
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -42,6 +42,7 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             description TEXT NOT NULL DEFAULT '',
             version TEXT NOT NULL DEFAULT '',
             license TEXT NOT NULL DEFAULT '',
+            kind_source TEXT NOT NULL DEFAULT 'auto',
             repo TEXT NOT NULL DEFAULT '',
             url TEXT NOT NULL DEFAULT '',
             owner TEXT NOT NULL DEFAULT '',
@@ -207,6 +208,7 @@ pub fn migrate_schema(conn: &Connection) -> rusqlite::Result<()> {
         "source",
         "TEXT NOT NULL DEFAULT 'legacy'",
     )?;
+    add_column_if_missing(conn, "packs", "kind_source", "TEXT NOT NULL DEFAULT 'auto'")?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS pack_updates (
             pack_slug TEXT PRIMARY KEY,
@@ -263,6 +265,14 @@ pub fn migrate_schema(conn: &Connection) -> rusqlite::Result<()> {
                 (SELECT s.license FROM skills s WHERE s.pack_slug = packs.slug
                  ORDER BY CASE WHEN s.rel_dir = '.' THEN 0 ELSE 1 END, s.rel_dir LIMIT 1), ''
             ) ELSE license END;",
+    )?;
+    // V1.3: derive skill vs bundle from the SKILL.md count for auto-typed rows.
+    conn.execute_batch(
+        "UPDATE packs SET kind = CASE
+            WHEN slug = '_companions' THEN 'companion'
+            WHEN skill_count = 1 THEN 'skill'
+            ELSE 'bundle' END
+         WHERE kind_source = 'auto';",
     )?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
@@ -568,7 +578,7 @@ pub fn apply_scan(
                 skill_count, file_count, char_count, risk_level, risk_score, fingerprint, scanned_at
              ) VALUES (?1, ?2, ?3, ?4, 'auto', '', ?5, ?6, ?7, ?8, ?9, 'auto', ?10, ?11, ?12, ?13, ?14, ?15, ?16)
              ON CONFLICT(slug) DO UPDATE SET
-                kind = excluded.kind,
+                kind = CASE WHEN packs.kind_source = 'manual' THEN packs.kind ELSE excluded.kind END,
                 category = CASE WHEN packs.category_source = 'manual' THEN packs.category ELSE excluded.category END,
                 suitable_agents = CASE WHEN packs.profile_source = 'manual' THEN packs.suitable_agents ELSE excluded.suitable_agents END,
                 suitable_models = CASE WHEN packs.profile_source = 'manual' THEN packs.suitable_models ELSE excluded.suitable_models END,
@@ -1094,7 +1104,7 @@ pub fn get_pack_detail(
             "SELECT slug, name, kind, category, summary, summary_source, summary_updated_at,
                     description, version, license, repo, url, owner, repo_slug, branch, subpath,
                     ready, avail, skill_count, file_count, char_count, risk_level, risk_score, scanned_at,
-                    suitable_agents, suitable_models, category_source, profile_source
+                    suitable_agents, suitable_models, category_source, profile_source, kind_source
              FROM packs WHERE slug = ?1",
             params![slug],
             |row| {
@@ -1129,6 +1139,7 @@ pub fn get_pack_detail(
                     suitable_models: parse_tag_list(&suitable_models),
                     category_source: row.get(26)?,
                     profile_source: row.get(27)?,
+                    kind_source: row.get(28)?,
                 })
             },
         )
@@ -1418,6 +1429,10 @@ pub fn update_skill_profile(
         ));
     }
     let metadata = input.metadata.as_ref();
+    let metadata_kind = match metadata.and_then(|item| item.kind.as_deref()) {
+        Some(raw) if !raw.trim().is_empty() => Some(normalize_manual_kind(raw)?),
+        _ => None,
+    };
     let metadata_name = match metadata.and_then(|item| item.name.as_deref()) {
         Some(raw) => {
             let trimmed = raw.trim();
@@ -1503,6 +1518,12 @@ pub fn update_skill_profile(
             params![name, input.slug],
         )?;
     }
+    if let Some(kind) = &metadata_kind {
+        tx.execute(
+            "UPDATE packs SET kind = ?1, kind_source = 'manual' WHERE slug = ?2",
+            params![kind, input.slug],
+        )?;
+    }
     if let Some(description) = &metadata_description {
         tx.execute(
             "UPDATE packs SET description = ?1 WHERE slug = ?2",
@@ -1582,6 +1603,18 @@ pub fn update_skill_profile(
     })
 }
 
+/// 校验并规范化用户提供的类型：skill=技能，bundle/pack=技能包；companion 仅由扫描器内部使用。
+pub fn normalize_manual_kind(raw: &str) -> AppResult<String> {
+    let normalized = raw.trim().to_lowercase();
+    match normalized.as_str() {
+        "skill" => Ok("skill".to_string()),
+        "bundle" | "pack" => Ok("bundle".to_string()),
+        _ => Err(AppError::invalid(
+            "类型只能是 skill（技能）或 bundle（技能包）",
+        )),
+    }
+}
+
 fn optional_import_text(value: &Option<String>) -> Option<String> {
     value
         .as_deref()
@@ -1614,6 +1647,10 @@ fn apply_metadata_import_entry(
             return Err(AppError::invalid("技能名称最多 120 个字符"));
         }
     }
+    let kind = match optional_import_text(&entry.kind) {
+        Some(raw) => Some(normalize_manual_kind(&raw)?),
+        None => None,
+    };
     let summary = optional_import_text(&entry.summary);
     if let Some(summary) = &summary {
         if summary.chars().count() > 2000 {
@@ -1716,6 +1753,12 @@ fn apply_metadata_import_entry(
         tx.execute(
             "UPDATE packs SET name = ?1 WHERE slug = ?2",
             params![name, slug],
+        )?;
+    }
+    if let Some(kind) = &kind {
+        tx.execute(
+            "UPDATE packs SET kind = ?1, kind_source = 'manual' WHERE slug = ?2",
+            params![kind, slug],
         )?;
     }
     if let Some(description) = &description {
@@ -2420,6 +2463,7 @@ mod tests {
             suitable_models: vec![],
             dependencies: vec![],
             metadata: Some(crate::models::SkillMetadataInput {
+                kind: None,
                 name: Some("文档工具箱".into()),
                 description: Some("Official toolkit description".into()),
                 version: Some("3.0.0".into()),
@@ -2563,6 +2607,175 @@ mod tests {
         assert_eq!(description, "旧库描述");
         assert_eq!(version, "1.0.0");
         assert_eq!(license, "MIT");
+    }
+
+    #[test]
+    fn kind_auto_detection_manual_override_and_rescan() {
+        let (tmp, mut conn, _agents) = fixture();
+        // fixture 的每个技能只有一个（嵌套的）SKILL.md → 自动判定为技能。
+        let kinds: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT kind FROM packs ORDER BY slug")
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            rows
+        };
+        assert_eq!(kinds, vec!["skill", "skill", "skill"]);
+
+        // 多个 SKILL.md 的合集目录 → 技能包。
+        let packs_dir = tmp.path().join("vault").join("_packs");
+        let solo = packs_dir.join("solo");
+        std::fs::create_dir_all(solo.join("skills").join("a")).unwrap();
+        std::fs::create_dir_all(solo.join("skills").join("b")).unwrap();
+        for sub in ["a", "b"] {
+            std::fs::write(
+                solo.join("skills").join(sub).join("SKILL.md"),
+                format!("---\nname: {sub}\ndescription: single\n---\n\n# {sub}\n"),
+            )
+            .unwrap();
+        }
+        let fps = get_fingerprints(&conn).unwrap();
+        let outcome = scan_packs(&packs_dir, &fps, false, |_| {}).unwrap();
+        apply_scan(&mut conn, &outcome, false).unwrap();
+        let solo_kind: String = conn
+            .query_row("SELECT kind FROM packs WHERE slug = 'solo'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(solo_kind, "bundle");
+
+        // 手动改为技能后，重扫不覆盖。
+        conn.execute(
+            "UPDATE packs SET kind = 'skill', kind_source = 'manual' WHERE slug = 'solo'",
+            [],
+        )
+        .unwrap();
+        std::fs::write(
+            solo.join("skills").join("a").join("SKILL.md"),
+            "---\nname: a\ndescription: changed\n---\n\n# a v2\n",
+        )
+        .unwrap();
+        let fps = get_fingerprints(&conn).unwrap();
+        let outcome = scan_packs(&packs_dir, &fps, false, |_| {}).unwrap();
+        apply_scan(&mut conn, &outcome, false).unwrap();
+        let (kind, source): (String, String) = conn
+            .query_row(
+                "SELECT kind, kind_source FROM packs WHERE slug = 'solo'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "skill");
+        assert_eq!(source, "manual");
+    }
+
+    #[test]
+    fn metadata_kind_edit_import_and_validation() {
+        let (_tmp, mut conn, agents) = fixture();
+        let input = SkillProfileInput {
+            slug: "docx".into(),
+            category: "文档办公".into(),
+            suitable_agents: vec![],
+            suitable_models: vec![],
+            dependencies: vec![],
+            metadata: Some(crate::models::SkillMetadataInput {
+                kind: Some("bundle".into()),
+                name: None,
+                description: None,
+                version: None,
+                license: None,
+                source_url: None,
+                branch: None,
+                subpath: None,
+            }),
+        };
+        update_skill_profile(&mut conn, &input).unwrap();
+        let detail =
+            get_pack_detail(&conn, "docx", &["claude".to_string()], &agents, None).unwrap();
+        assert_eq!(detail.pack.kind, "bundle");
+        assert_eq!(detail.pack.kind_source, "manual");
+
+        let mut bad = input.clone();
+        bad.metadata.as_mut().unwrap().kind = Some("plugin".into());
+        assert_eq!(
+            update_skill_profile(&mut conn, &bad).unwrap_err().code,
+            crate::error::codes::INVALID_ARGUMENT
+        );
+
+        // 批量导入：pack 别名 → bundle；非法 kind 只失败该条目。
+        let payload = r#"[
+            {"slug": "pdf", "kind": "pack"},
+            {"slug": "weird", "kind": "plugin"}
+        ]"#;
+        let result = import_skill_metadata_json(&mut conn, payload).unwrap();
+        assert_eq!(result.succeeded, vec!["pdf".to_string()]);
+        assert_eq!(result.failed.len(), 1);
+        assert_eq!(result.failed[0].slug, "weird");
+        let (kind, source): (String, String) = conn
+            .query_row(
+                "SELECT kind, kind_source FROM packs WHERE slug = 'pdf'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "bundle");
+        assert_eq!(source, "manual");
+    }
+
+    #[test]
+    fn v3_migration_derives_kind_from_skill_count() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("skillmanager.db");
+        {
+            let conn = open_database(&path).unwrap();
+            conn.execute_batch(
+                "INSERT INTO packs(slug, name, kind, skill_count) VALUES
+                    ('solo', 'solo', 'skill', 1),
+                    ('collection', 'collection', 'skill', 3),
+                    ('wrapped', 'wrapped', 'skill', 1),
+                    ('_companions', '_companions', 'skill', 2),
+                    ('hand-typed', 'hand-typed', 'bundle', 1);
+                 INSERT INTO skills(id, pack_slug, name, mount, rel_dir, dir_path) VALUES
+                    ('solo/.', 'solo', 'solo', 'solo', '.', 'solo'),
+                    ('collection/a', 'collection', 'a', 'collection-a', 'skills/a', 'collection/skills/a'),
+                    ('wrapped/b', 'wrapped', 'b', 'wrapped-b', 'skills/b', 'wrapped/skills/b'),
+                    ('_companions/.', '_companions', '_companions', '_companions', '.', '_companions'),
+                    ('hand-typed/.', 'hand-typed', 'hand-typed', 'hand-typed', '.', 'hand-typed');
+                 UPDATE packs SET kind_source = 'manual' WHERE slug = 'hand-typed';
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        }
+        let conn = open_database(&path).unwrap();
+        let kinds: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT slug, kind FROM packs ORDER BY slug")
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            rows
+        };
+        assert_eq!(
+            kinds,
+            vec![
+                ("_companions".to_string(), "companion".to_string()),
+                ("collection".to_string(), "bundle".to_string()),
+                ("hand-typed".to_string(), "bundle".to_string()),
+                ("solo".to_string(), "skill".to_string()),
+                ("wrapped".to_string(), "skill".to_string()),
+            ]
+        );
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]

@@ -58,6 +58,16 @@ pub struct ScannedScript {
     pub risk_level: String,
 }
 
+/// 自动类型判定：恰好一个 SKILL.md → 技能（含单技能包一层目录的情况）；
+/// 多个 SKILL.md → 技能包（整合多个子技能的合集）。
+pub fn auto_kind(skills: &[ScannedSkill]) -> &'static str {
+    if skills.len() == 1 {
+        "skill"
+    } else {
+        "bundle"
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ScannedPack {
     pub slug: String,
@@ -545,7 +555,7 @@ fn scan_one_pack(
             kind: if slug == "_companions" {
                 "companion".to_string()
             } else {
-                "skill".to_string()
+                auto_kind(&skills).to_string()
             },
             fingerprint: fp,
             file_count: entries.len(),

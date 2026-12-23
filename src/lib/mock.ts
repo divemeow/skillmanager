@@ -58,6 +58,7 @@ interface MockPack {
   category: string;
   categorySource: string;
   profileSource: string;
+  kindSource: string;
   summary: string;
   summarySource: string;
   summaryUpdatedAt: string | null;
@@ -186,7 +187,7 @@ const SPECIALS: Array<{
     externalDeps: [
       extDep("pip", "python-docx", "ok", {
         why: "读写 .docx 文档与样式",
-        version: "1.2.0",
+        version: "1.3.0",
         command: "pip install python-docx",
         url: "https://pypi.org/project/python-docx/",
       }),
@@ -411,7 +412,7 @@ const SPECIALS: Array<{
     summary:
       "中文写作润色技能：去掉生硬的翻译腔与过度对仗，保留作者原意与信息密度。支持文章、脚本与产品文案三种语气模式，并给出修改理由。",
     risk: "none",
-    version: "v1.2.0",
+    version: "v1.3.0",
     license: "MIT",
     repo: "op7418/Humanizer-zh",
     skills: ["humanizer-zh"],
@@ -596,6 +597,7 @@ function buildMockState() {
       category: spec.category,
       categorySource: "auto",
       profileSource: "auto",
+      kindSource: "auto",
       summary: spec.summary,
       summarySource: "ai-official",
       summaryUpdatedAt: null,
@@ -734,6 +736,13 @@ function parseGithubMock(raw: string): MockGithubRef | null {
   };
 }
 
+function normalizeMockKind(raw: unknown): string {
+  const value = String(raw ?? "").trim().toLowerCase();
+  if (value === "skill") return "skill";
+  if (value === "bundle" || value === "pack") return "bundle";
+  throw makeError("INVALID_ARGUMENT", "类型只能是 skill（技能）或 bundle（技能包）");
+}
+
 function applyMockMetadataEntry(entry: Record<string, unknown>) {
   const s = getState();
   const slug = String(entry.slug ?? "").trim();
@@ -744,6 +753,11 @@ function applyMockMetadataEntry(entry: Record<string, unknown>) {
     typeof value === "string" && value.trim() ? value.trim() : undefined;
   const name = text(entry.name);
   if (name) p.name = name;
+  const kind = text(entry.kind) ?? text(entry.type) ?? text(entry.skill_type);
+  if (kind) {
+    p.kind = normalizeMockKind(kind);
+    p.kindSource = "manual";
+  }
   const description = text(entry.description);
   if (description) p.description = description;
   const version = text(entry.version);
@@ -968,6 +982,7 @@ function packFromRecord(p: MockPack, agentIds: string[]) {
     suitableModels: p.suitableModels,
     categorySource: p.categorySource,
     profileSource: p.profileSource,
+    kindSource: p.kindSource,
   };
   const agentStates: PackAgentState[] = AGENTS.map((a) => ({
     id: a.id,
@@ -1017,7 +1032,7 @@ function checkAppUpdateMock(): AppUpdateInfo {
   if (!repo) {
     info = {
       status: "not_configured",
-      currentVersion: "1.2.0",
+      currentVersion: "1.3.0",
       latestVersion: "",
       releaseUrl: "",
       notes: "",
@@ -1030,7 +1045,7 @@ function checkAppUpdateMock(): AppUpdateInfo {
   } else if (repo === "error/network") {
     info = {
       status: "error",
-      currentVersion: "1.2.0",
+      currentVersion: "1.3.0",
       latestVersion: "",
       releaseUrl: "",
       notes: "",
@@ -1041,42 +1056,42 @@ function checkAppUpdateMock(): AppUpdateInfo {
       downloadedPath: null,
     };
   } else if (repo === "demo/update" || repo === "demo/updates") {
-    const tag = "v1.3.0";
+    const tag = "v1.4.0";
     const notes = "## 更新内容\n- 示例：改进挂载与更新体验\n- 示例：修复若干问题";
     info = {
       status: "update_available",
-      currentVersion: "1.2.0",
-      latestVersion: "1.3.0",
+      currentVersion: "1.3.0",
+      latestVersion: "1.4.0",
       releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
       notes,
       publishedAt: "2026-12-20T08:00:00Z",
       assets: [
         {
-          name: "SkillManager_1.3.0_x64-setup.exe",
-          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.0_x64-setup.exe`,
+          name: "SkillManager_1.4.0_x64-setup.exe",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.4.0_x64-setup.exe`,
           size: 5242880,
         },
         {
-          name: "SkillManager_1.3.0_x64-portable.zip",
-          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.0_x64-portable.zip`,
+          name: "SkillManager_1.4.0_x64-portable.zip",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.4.0_x64-portable.zip`,
           size: 4194304,
         },
       ],
       checkedAt,
-      message: "发现新版本 v1.3.0（当前 v1.2.0）",
+      message: "发现新版本 v1.4.0（当前 v1.3.0）",
       downloadedPath: null,
     };
   } else {
     info = {
       status: "up_to_date",
-      currentVersion: "1.2.0",
-      latestVersion: "1.2.0",
+      currentVersion: "1.3.0",
+      latestVersion: "1.3.0",
       releaseUrl: `https://github.com/${repo}/releases/latest`,
       notes: "",
       publishedAt: "",
       assets: [],
       checkedAt,
-      message: "已是最新版本 v1.2.0",
+      message: "已是最新版本 v1.3.0",
       downloadedPath: null,
     };
   }
@@ -1091,7 +1106,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
     case "bootstrap": {
       const selected = s.prefs.selectedAgents;
       const boot: Bootstrap = {
-        version: "1.2.0",
+        version: "1.3.0",
         workspace: {
           configured: true,
           root: s.workspace,
@@ -1414,6 +1429,10 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
       p.deps = deps;
       const metadata = input.metadata;
       if (metadata) {
+        if (metadata.kind !== undefined && metadata.kind !== null && metadata.kind.trim()) {
+          p.kind = normalizeMockKind(metadata.kind);
+          p.kindSource = "manual";
+        }
         if (metadata.name !== undefined && metadata.name !== null) {
           const name = metadata.name.trim();
           if (!name) throw makeError("INVALID_ARGUMENT", "技能名称不能为空");
@@ -1546,6 +1565,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
         category,
         categorySource: input.category ? "manual" : "auto",
         profileSource: "auto",
+        kindSource: "auto",
         summary: "",
         summarySource: "",
         summaryUpdatedAt: null,
@@ -1579,6 +1599,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
       const result: InstallResult = {
         slug: rawSlug,
         name: rawSlug,
+        kind: "skill",
         subSkills: 1,
         category,
       };

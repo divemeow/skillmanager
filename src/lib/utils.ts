@@ -24,6 +24,12 @@ export function formatNumber(value: number): string {
   return new Intl.NumberFormat("zh-CN").format(value);
 }
 
+export function packKindLabel(kind: string): string {
+  if (kind === "bundle") return "技能包";
+  if (kind === "companion") return "组合技能";
+  return "技能";
+}
+
 export function formatChars(chars: number): string {
   if (chars >= 10000) return `${(chars / 10000).toFixed(1)} 万字`;
   if (chars >= 1000) return `${(chars / 1000).toFixed(1)}k 字`;

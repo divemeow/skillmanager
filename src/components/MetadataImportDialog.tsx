@@ -13,6 +13,7 @@ import { Button, Dialog, DialogContent, Textarea } from "./ui/primitives";
 const SAMPLE_JSON = `[
   {
     "slug": "my-skill",
+    "kind": "skill",
     "name": "My Skill",
     "summary": "150–250 字的中文概述，说明解决什么问题、适合什么场景与明显限制。",
     "description": "官方定位或原始描述（可选）",
@@ -25,6 +26,14 @@ const SAMPLE_JSON = `[
     "sourceUrl": "https://github.com/owner/repo",
     "branch": "main",
     "subpath": ""
+  },
+  {
+    "slug": "my-skills-collection",
+    "kind": "bundle",
+    "name": "My Skills Collection",
+    "summary": "面向整包的中文概述：主题与覆盖范围、3–8 个代表性子技能、适合谁整包安装。",
+    "category": "综合合集",
+    "sourceUrl": "https://github.com/owner/skills"
   }
 ]`;
 
@@ -143,7 +152,7 @@ export default function MetadataImportDialog() {
               spellCheck={false}
             />
             <div className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-              可用字段：slug（必填，技能目录名）、name、summary、description、version、license、category、suitableAgents、suitableModels、dependencies、sourceUrl（GitHub 仓库链接或 /tree/分支/子目录 链接）、branch、subpath。完整提示词和示例见仓库 README。
+              可用字段：slug（必填，目录名）、kind（skill=技能 / bundle=技能包，省略时按 SKILL.md 数量自动判定）、name、summary、description、version、license、category、suitableAgents、suitableModels、dependencies、sourceUrl（GitHub 仓库链接或 /tree/分支/子目录 链接）、branch、subpath。完整提示词和示例见仓库 README。
             </div>
           </div>
 

@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 
 import type { AgentInfo, FilterMode, PackListItem } from "@/lib/types";
-import { cn, formatNumber } from "@/lib/utils";
+import { cn, formatNumber, packKindLabel } from "@/lib/utils";
 import { EMPTY_AGENT_IDS, pendingKey, useAppStore } from "@/store/useAppStore";
 
 import {
@@ -153,7 +153,9 @@ const PackRow = memo(function PackRow({
           </Badge>
         )}
         <RiskBadge level={pack.riskLevel} hideNone short className="h-[18px] px-1.5 text-[10.5px]" />
-        <Badge className="h-[18px] px-1.5 text-[10.5px] font-tabular">{pack.skillCount} 子技能</Badge>
+        <Badge className="h-[18px] px-1.5 text-[10.5px] font-tabular" title={`类型：${packKindLabel(pack.kind)}`}>
+          {pack.kind === "skill" ? "技能" : `${pack.skillCount} 子技能`}
+        </Badge>
       </div>
 
       <p

@@ -137,6 +137,7 @@ export function EditProfileDialog() {
 
   const pack = detail?.pack;
   const [category, setCategory] = useState("");
+  const [kind, setKind] = useState("skill");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [version, setVersion] = useState("");
@@ -152,6 +153,7 @@ export function EditProfileDialog() {
   useEffect(() => {
     if (!open || !pack) return;
     setCategory(pack.category);
+    setKind(pack.kind === "bundle" || pack.kind === "companion" ? "bundle" : "skill");
     setName(pack.name);
     setDescription(pack.description);
     setVersion(pack.version);
@@ -197,6 +199,7 @@ export function EditProfileDialog() {
         .filter((dep) => dep.slug.trim())
         .map((dep) => ({ slug: dep.slug.trim(), kind: dep.kind, reason: dep.reason.trim() })),
       metadata: {
+        kind,
         name: name.trim(),
         description: description.trim(),
         version: version.trim(),
@@ -250,7 +253,7 @@ export function EditProfileDialog() {
         description="元数据、官方链接、分类、适用标签与依赖保存后不会因扫描而丢失；可在下方手动填写，也可从 GitHub 链接探查基础元数据。"
       >
         <div className="max-h-[64vh] space-y-4 overflow-y-auto pr-1">
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-3">
             <div>
               <label htmlFor="profile-name" className="mb-1.5 block text-xs font-medium">
                 显示名称
@@ -279,6 +282,23 @@ export function EditProfileDialog() {
                   </option>
                 ))}
               </select>
+            </div>
+            <div>
+              <label htmlFor="profile-kind" className="mb-1.5 block text-xs font-medium">
+                类型
+              </label>
+              <select
+                id="profile-kind"
+                value={kind}
+                onChange={(event) => setKind(event.target.value)}
+                className="h-8 w-full rounded-lg border border-border bg-card px-2.5 text-[13px] text-foreground outline-none focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring/25"
+              >
+                <option value="skill">技能（单个 SKILL.md）</option>
+                <option value="bundle">技能包（整合多个子技能）</option>
+              </select>
+              <div className="mt-1 text-[10.5px] leading-relaxed text-muted-foreground">
+                保存后记为手动指定，重扫不再自动改判。
+              </div>
             </div>
           </div>
 

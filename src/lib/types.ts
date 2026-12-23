@@ -194,6 +194,7 @@ export interface PackDetailPack {
   suitableModels: string[];
   categorySource: string;
   profileSource: string;
+  kindSource: string;
 }
 
 export interface PackAgentState {
@@ -365,6 +366,7 @@ export interface DependencyInput {
 }
 
 export interface SkillMetadataInput {
+  kind?: string | null;
   name?: string | null;
   description?: string | null;
   version?: string | null;
@@ -415,6 +417,7 @@ export interface InstallBatchResult {
 export interface InstallResult {
   slug: string;
   name: string;
+  kind: string;
   subSkills: number;
   category: string;
 }

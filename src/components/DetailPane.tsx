@@ -11,7 +11,7 @@ import {
 
 import { EMPTY_AGENT_IDS, pendingKey, useAppStore } from "@/store/useAppStore";
 import type { DetailTab } from "@/lib/types";
-import { cn, formatNumber } from "@/lib/utils";
+import { cn, formatNumber, packKindLabel } from "@/lib/utils";
 
 import { OverviewPanel } from "./OverviewPanel";
 import {
@@ -159,7 +159,7 @@ export function DetailPane() {
               {pack.category}
             </span>
             <span className="text-muted-foreground/50">/</span>
-            <span>{pack.kind === "companion" ? "组合技能" : "技能"}</span>
+            <span>{packKindLabel(pack.kind)}</span>
             <span className="text-muted-foreground/50">/</span>
             <span className="truncate font-mono text-[10.5px]">{pack.slug}</span>
             {detailLoading && (
@@ -175,7 +175,11 @@ export function DetailPane() {
               {pack.name}
             </h1>
             <RiskBadge level={pack.riskLevel} />
-            <Badge className="font-tabular">{formatNumber(pack.skillCount)} 子技能</Badge>
+            <Badge className="font-tabular">
+              {pack.kind === "skill"
+                ? "单技能"
+                : `${formatNumber(pack.skillCount)} 子技能`}
+            </Badge>
             {updateAvailable && (
               <Badge tone="warning" className="gap-1">
                 <Sparkles className="size-3" aria-hidden="true" />

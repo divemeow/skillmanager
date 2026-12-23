@@ -34,7 +34,7 @@ import type {
   ToggleResult,
   WorkspaceState,
 } from "@/lib/types";
-import { errorMessage } from "@/lib/utils";
+import { errorMessage, packKindLabel } from "@/lib/utils";
 
 const bootStart = typeof performance !== "undefined" ? performance.now() : 0;
 
@@ -364,7 +364,7 @@ export const useAppStore = create<AppStore>((set, get) => {
   const store: AppStore = {
     booted: false,
     bootError: null,
-    version: "1.2.0",
+    version: "1.3.0",
     workspace: null,
     dataDir: "",
     agents: [],
@@ -808,8 +808,12 @@ export const useAppStore = create<AppStore>((set, get) => {
         const result = await api.installSkill(input);
         get().addToast(
           "success",
-          `已安装技能 ${result.name}`,
-          `位置 vault/_packs/${result.slug} · 分类：${result.category} · 新技能默认没有中文概述`,
+          `已安装${packKindLabel(result.kind)} ${result.name}`,
+          `位置 vault/_packs/${result.slug} · 分类：${result.category} · ${
+            result.kind === "skill"
+              ? "单技能"
+              : `含 ${result.subSkills} 个子技能，可用总开关整体挂载`
+          } · 新技能默认没有中文概述`,
         );
         set({
           importOpen: false,
@@ -839,10 +843,12 @@ export const useAppStore = create<AppStore>((set, get) => {
         const okCount = result.succeeded.length;
         const failCount = result.failed.length;
         if (okCount > 0) {
+          const bundleCount = result.succeeded.filter((item) => item.kind !== "skill").length;
+          const skillCount = okCount - bundleCount;
           get().addToast(
             failCount ? "info" : "success",
             failCount ? "批量安装部分完成" : "批量安装完成",
-            `成功安装 ${okCount} 个技能${failCount ? ` · 失败 ${failCount} 个` : ""}`,
+            `成功安装 ${okCount} 个（技能 ${skillCount} · 技能包 ${bundleCount}）${failCount ? ` · 失败 ${failCount} 个` : ""}`,
           );
           set({ query: "", filter: "all", category: null, selection: [] });
           await get().refreshBootstrap();

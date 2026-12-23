@@ -358,10 +358,10 @@ describe("app store golden paths (mock backend)", () => {
     await store.getState().checkAppUpdate();
     const info = store.getState().appUpdate;
     expect(info?.status).toBe("update_available");
-    expect(info?.latestVersion).toBe("1.3.0");
+    expect(info?.latestVersion).toBe("1.4.0");
 
-    await store.getState().downloadAppUpdate("SkillManager_1.3.0_x64-setup.exe");
-    expect(store.getState().appUpdate?.downloadedPath).toContain("SkillManager_1.3.0_x64-setup.exe");
+    await store.getState().downloadAppUpdate("SkillManager_1.4.0_x64-setup.exe");
+    expect(store.getState().appUpdate?.downloadedPath).toContain("SkillManager_1.4.0_x64-setup.exe");
     await store.getState().installAppUpdate();
     expect(store.getState().toasts.at(-1)?.title).toContain("正在退出并安装更新");
   });

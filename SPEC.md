@@ -1,9 +1,9 @@
-# SkillManager V1.2.0 规格说明书（SPEC）
+# SkillManager V1.3.0 规格说明书（SPEC）
 
-> 状态：V1.2.0 增量已锁定（V1.0.0 基线 + §13 / §14 增补）  
-> 生效日期：2026-12-20（V1.0.0 基线 2026-12-19）  
+> 状态：V1.3.0 增量已锁定（V1.0.0 基线 + §13 / §14 / §15 增补）  
+> 生效日期：2026-12-23（V1.0.0 基线 2026-12-19）  
 > 规格地位：**文档即源码。SPEC 是唯一真实数据源。** 任何实现必须先能追溯到本文件中的条款；实现需要偏离时，先修改本 SPEC、写明理由与影响，再改代码。  
-> **优先级：§14 是 V1.2.0 的增量规格，与前文（含 §13）冲突时一律以 §14 为准；§13 仍优先于 §1–§11。**  
+> **优先级：§15 是 V1.3.0 的增量规格，与前文（含 §13 / §14）冲突时一律以 §15 为准；§14 优先于 §13，§13 仍优先于 §1–§11。**  
 > 诊断依据：`DIAGNOSIS.md`（阶段 0 输出）
 
 ---
@@ -471,6 +471,7 @@ npm run bench:ui
 | 2026-12-19 | 1.0.0 | 修订 §8.3：Windows GNU 工具链下 Tauri 的动态 `WebView2Loader.dll` 需与 exe 同目录（已实测缺 DLL 无法启动）；便携版改为 zip 分发（含 `skillmanager.exe` + `WebView2Loader.dll`），NSIS 安装器自动包含二者；目标与「用户双击应用、不依赖 bat」不变 |
 | 2026-12-20 | 1.1.0 | 新增 §13（优先级最高）：数据驻留安装目录并迁移旧 AppData DB；去掉「技能包」概念、单目录挂载与子技能折叠树；顶栏多选目标与设置界面；只读探查/内置与重复检测；运行环境依赖探测与安装指引；分类体系/适用标签/资料与依赖编辑；文件夹/ZIP 安装技能；技能来源更新；应用自更新（默认关闭、空闲检查、不拖慢启动）；工作目录归档整理与 v1.1.0 发布 |
 | 2026-12-20 | 1.2.0 | 新增 §14（优先级最高）：ZIP 多选与批量安装（`install_skills_batch`）；技能元数据/官方链接编辑与 schema v3 回填；批量元数据 JSON 导入与 AI 提示词；GitHub 仓库链接安装（`kind=github`）；从 GitHub 链接探查仓库级基础元数据；v1.2.0 发布与自更新验证 |
+| 2026-12-23 | 1.3.0 | 新增 §15（优先级最高）：重新引入「技能包」作为**类型标签**（`kind=skill/bundle`，schema v4 + `kind_source`），按 SKILL.md 布局自动判定、可手动/批量导入修正且重扫不覆盖；安装结果与列表/详情/编辑界面区分技能与技能包；元数据 AI 提示词按类型分别指导整包/单技能概述。**修订 §13 的「不再使用技能包概念」**：理由——GitHub 上大量仓库是多技能合集，与单技能仓库不加区分会误导安装与元数据生成；技能包只是类型标签，挂载模型不变（仍一条顶层联接 + 总开关，§13.3 不变更） |
 
 ---
 
@@ -648,3 +649,42 @@ npm run bench:ui
 - `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` 通过（新增 sources URL 解析、批量 ZIP 安装与 frontmatter 元数据初始化、GitHub 链接校验、元数据/来源编辑、批量元数据导入、v2→v3 回填、迁移测试）。
 - 版本号三处一致为 `1.2.0`；`CHANGELOG.md` 增加 `1.2.0 - 2026-12-20`；Git 标签 `v1.2.0`；GitHub Release v1.2.0 含 NSIS 安装器、便携 zip 与 SHA256SUMS。
 - 真实更新验证：在已安装的 `D:\APP\SkillManager`（v1.1.0）上通过应用内「设置 → 应用更新」检查到 v1.2.0、下载安装器并执行自动更新，验证更新后版本为 1.2.0 且 `data/` 数据保留。
+
+---
+
+## 15. V1.3.0 增量规格（2026-12-23，优先级最高）
+
+> 需求来源：用户反馈——GitHub 上部分仓库是多个技能的整合包（技能包），部分仓库只有 1 个技能；安装与元数据生成需要区分这两种情况。**§13 的「不再使用技能包概念」自本节起修订**：「技能包」重新作为用户可见的**类型标签**出现，但挂载模型完全不变——每个顶层条目（无论技能还是技能包）仍只创建一条顶层目录联接，技能包整包由详情页/列表行的总开关一次性挂载/撤下（§13.3 不变更、不新增开关命令）。
+
+### 15.1 类型模型与自动判定
+
+- **`packs.kind`** 取值：`skill`（技能）| `bundle`（技能包）| `companion`（组合技能，仅 `_companions`，语义沿 §4 不变）。
+- **自动判定（`scanner.rs::auto_kind`）**：`_companions` → `companion`；否则目录内**恰好 1 个 `SKILL.md`**（无论位于根目录还是单层包裹目录内）→ `skill`；**≥2 个 `SKILL.md`** → `bundle`。GitHub 单技能仓库安装后判为技能；skills 合集仓库（多个 `skills/<name>/SKILL.md`）判为技能包。0 个 `SKILL.md` 的目录本就被扫描/安装拒绝，不会出现。
+- **`packs.kind_source`** 新列（`'auto' | 'manual'`，默认 `auto`）。`apply_scan` 冲突更新时：`kind_source='manual'` 的行保留现有 `kind`，否则写入扫描判定值。手动指定后重扫/内容更新不再自动改判。
+- **Schema v4**：`SCHEMA_VERSION=4`。旧库（v1–v3）原地迁移：新增 `kind_source` 列；对 `kind_source='auto'` 的行按 `skill_count`（=1 → skill，否则 bundle，`_companions` 除外）回填。不删库、不动用户内容。
+
+### 15.2 类型的手动修正与批量导入
+
+- **`update_skill_profile.metadata`** 新增可选 `kind`：非空时只接受 `skill` 或 `bundle`（大小写不敏感；`pack` 视为 `bundle` 别名），其它值 `INVALID_ARGUMENT`；写入 `kind` 并置 `kind_source='manual'`。省略或空字符串不改动。`companion` 不接受手动指定（内部保留）。
+- **`import_skill_metadata` 条目**新增可选 `kind`（serde 别名 `type` / `skill_type`），校验与写入同上；非法值只使该条目失败。
+- **`InstallResult`** 新增 `kind` 字段（安装后从索引读取），前端单个/批量安装 toast 与结果列表据此显示「技能 / 技能包」及数量拆分。
+
+### 15.3 UI 文案与展示
+
+- 列表行徽章：`skill` 显示「技能」，其余显示「N 子技能」（悬停提示类型）；详情面包屑与概览「类型」项显示 技能 / 技能包 / 组合技能，并标注 自动判定 / 手动指定（`PackDetailPack.kindSource`）。
+- 技能包详情概览顶部显示说明横幅：整包 N 个子技能、总开关一次性挂载/撤下、类型可在「编辑资料与依赖」修正；`companion` 横幅沿 §13 不变。
+- `EditProfileDialog` 新增「类型」下拉（技能（单个 SKILL.md）/ 技能包（整合多个子技能）），保存即手动指定。
+- 单技能详情徽章显示「单技能」而非「1 子技能」。
+
+### 15.4 元数据 AI 提示词按类型区分
+
+- **`buildMetadataBatchPrompt`**：开头说明两种类型与挂载语义；字段新增可选 `kind`（skill/bundle，无法确认时省略交由应用自动判定）；已安装列表每行附带类型（`slug | 类型 | 名称 | 概述`）；规则要求先判类型再写概述——仓库内多个 `SKILL.md` → bundle（概述面向整包：主题、覆盖范围、3–8 个代表性子技能、适合谁整包安装），只有一个 `SKILL.md` → skill；跨领域技能包建议「综合合集」分类；包内子技能不得写入 `dependencies`。
+- **`buildSummaryPrompt`**：按 `pack.kind` 输出类型说明与对应概述要求，JSON 要求固定 `"kind"` 为当前类型，附类型与判定来源行；安全复核提示词附类型行。
+- README 静态模板、`MetadataImportDialog` 示例 JSON（含 bundle 示例条目）与字段说明同步更新。
+
+### 15.5 V1.3.0 验收
+
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` 通过；新增测试：自动判定（单 SKILL.md → skill；多个 → bundle）、手动 `kind` 重扫保留、`metadata.kind` 与导入 `kind`（含 `pack` 别名）校验与失败隔离、v3→v4 迁移回填（含 `_companions` 与手动行）。
+- `npm run verify:web` 通过；store/mock 同步支持 `metadata.kind` 与 `InstallResult.kind`。
+- 版本号三处一致为 `1.3.0`（`scripts/verify-release.mjs` 断言同步）；`CHANGELOG.md` 增加 `1.3.0 - 2026-12-23`；Git 标签 `v1.3.0`；GitHub Release v1.3.0 含 NSIS 安装器、便携 zip 与 SHA256SUMS。
+- 真实更新验证：在已安装的 `D:\APP\SkillManager`（v1.2.0）上通过应用内「设置 → 应用更新」检查到 v1.3.0、下载安装器并执行自动更新，验证更新后版本为 1.3.0、`data/` 数据保留且旧库自动迁移到 schema v4（类型回填正确）。

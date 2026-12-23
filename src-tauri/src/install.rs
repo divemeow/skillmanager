@@ -664,17 +664,18 @@ fn finalize_placed(
             crate::db::save_pack_update(conn, &info)?;
         }
         crate::db::rebuild_fts_pack(conn, &item.slug)?;
-        let (name, sub_skills, category): (String, i64, String) = conn
+        let (name, kind, sub_skills, category): (String, String, i64, String) = conn
             .query_row(
-                "SELECT name, skill_count, category FROM packs WHERE slug = ?1",
+                "SELECT name, kind, skill_count, category FROM packs WHERE slug = ?1",
                 params![item.slug],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?
             .ok_or_else(|| AppError::internal("安装后未在索引中找到该技能"))?;
         results.push(InstallResult {
             slug: item.slug.clone(),
             name,
+            kind,
             sub_skills: sub_skills.max(0) as usize,
             category,
         });
@@ -804,6 +805,7 @@ mod tests {
         .unwrap();
         assert_eq!(result.slug, "my-new-skill");
         assert_eq!(result.sub_skills, 1);
+        assert_eq!(result.kind, "skill");
         assert_eq!(result.category, "写作内容");
         let (summary, source_col): (String, String) = conn
             .query_row(
@@ -870,6 +872,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result.slug, "zip-skill");
+        assert_eq!(result.kind, "skill");
         assert!(ws
             .packs_dir
             .join("zip-skill")
@@ -1043,6 +1046,40 @@ mod tests {
         if staging.is_dir() {
             assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
         }
+    }
+
+    #[test]
+    fn install_multiskill_collection_is_typed_as_bundle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = workspace(tmp.path());
+        let source = tmp.path().join("skill-collection");
+        write_skill(&source, "skill-collection");
+        write_skill(&source.join("skills").join("alpha"), "alpha");
+        write_skill(&source.join("skills").join("beta"), "beta");
+        let mut conn = conn();
+        let result = install_skill_from_source(
+            &mut conn,
+            &ws,
+            &[],
+            &InstallInput {
+                kind: "folder".into(),
+                path: source.to_string_lossy().to_string(),
+                slug: None,
+                category: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(result.slug, "skill-collection");
+        assert_eq!(result.kind, "bundle");
+        assert_eq!(result.sub_skills, 3);
+        let kind: String = conn
+            .query_row(
+                "SELECT kind FROM packs WHERE slug = ?1",
+                params![result.slug],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kind, "bundle");
     }
 
     #[test]

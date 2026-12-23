@@ -230,6 +230,7 @@ pub struct PackDetailPack {
     pub suitable_models: Vec<String>,
     pub category_source: String,
     pub profile_source: String,
+    pub kind_source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -442,6 +443,8 @@ pub struct DependencyInput {
 #[serde(rename_all = "camelCase")]
 pub struct SkillMetadataInput {
     #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
@@ -518,6 +521,7 @@ pub struct InstallBatchResult {
 pub struct InstallResult {
     pub slug: String,
     pub name: String,
+    pub kind: String,
     pub sub_skills: usize,
     pub category: String,
 }
@@ -527,6 +531,8 @@ pub struct InstallResult {
 pub struct SkillMetadataImportEntry {
     #[serde(default)]
     pub slug: String,
+    #[serde(default, alias = "type", alias = "skill_type")]
+    pub kind: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]

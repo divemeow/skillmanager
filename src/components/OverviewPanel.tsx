@@ -24,7 +24,7 @@ import {
 import { api } from "@/lib/api";
 import { buildSummaryPrompt } from "@/lib/prompts";
 import type { ExternalDependency } from "@/lib/types";
-import { cn, formatChars, formatNumber } from "@/lib/utils";
+import { cn, formatChars, formatNumber, packKindLabel } from "@/lib/utils";
 import { EMPTY_AGENT_IDS, pendingKey, useAppStore } from "@/store/useAppStore";
 
 import {
@@ -257,6 +257,15 @@ export function OverviewPanel() {
             </span>
           </div>
         )}
+        {pack.kind === "bundle" && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-primary/25 bg-accent/45 px-4 py-3 text-[12.5px] leading-relaxed text-accent-foreground">
+            <Layers className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span>
+              <strong className="font-semibold">技能包：</strong>
+              这个目录整合了 {formatNumber(pack.skillCount)} 个子技能（常见于 GitHub 技能合集仓库）。右侧总开关会把整个技能包一次性挂载/撤下，包内子技能不单独挂载；类型判定可在「编辑资料与依赖」中手动修正。
+            </span>
+          </div>
+        )}
 
         <section className="rounded-2xl border border-border/85 bg-card p-5 shadow-sm">
           <div className="flex flex-wrap items-center gap-2">
@@ -433,8 +442,13 @@ export function OverviewPanel() {
             <MetaItem label="分类">
               <span className="block truncate">{pack.category}</span>
             </MetaItem>
-            <MetaItem label="技能类型">
-              {pack.kind === "companion" ? "组合技能" : "技能"}
+            <MetaItem label="类型">
+              <span className="flex items-baseline gap-1.5">
+                {packKindLabel(pack.kind)}
+                <span className="text-[10.5px] font-normal text-muted-foreground">
+                  {pack.kindSource === "manual" ? "手动指定" : "自动判定"}
+                </span>
+              </span>
             </MetaItem>
             <MetaItem label="子技能">
               <span className="font-tabular">{formatNumber(pack.skillCount)} 个</span>
