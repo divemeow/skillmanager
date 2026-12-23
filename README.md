@@ -311,15 +311,17 @@ tree_view: rows=1, collapsedHint=true (子技能目录默认折叠)
 UI_BENCH_OK rows_mounted_max=22 avg_fps=59.0 p95_frame_ms=16.8 long_tasks=0 (timer-lag>100ms) tree_rows=1
 ```
 
-### 6. 发布产物与真实 `.exe` E2E（V1.2.0）
+### 6. 发布产物与真实 `.exe` E2E（V1.3.0）
 
 ```text
 # npm run tauri build && npm run package:portable && npm run verify:release
-skillmanager.exe                          12,169,728 bytes
-SkillManager_1.2.0_x64-setup.exe          6,154,488 bytes (NSIS，自动包含 WebView2Loader.dll)
-SkillManager_1.2.0_x64-portable.zip       5,474,200 bytes (exe + WebView2Loader.dll + README-PORTABLE.txt)
-RELEASE_CHAIN_OK version=1.2.0 ... dynamic_webview2_loader=true installer=...\SkillManager_1.2.0_x64-setup.exe
+skillmanager.exe                          12,201,472 bytes
+SkillManager_1.3.0_x64-setup.exe          6,156,593 bytes (NSIS，自动包含 WebView2Loader.dll)
+SkillManager_1.3.0_x64-portable.zip       5,478,197 bytes (exe + WebView2Loader.dll + README-PORTABLE.txt)
+RELEASE_CHAIN_OK version=1.3.0 ... dynamic_webview2_loader=true installer=...\SkillManager_1.3.0_x64-setup.exe
 ```
+
+- **`D:\APP\SkillManager` 应用内更新实测（2026-12-23，v1.2.0 → v1.3.0）**：在已安装的 v1.2.0 上经「设置 → 应用更新」检查到 v1.3.0、下载 NSIS 安装器并「退出并安装」静默升级：更新后 exe 版本 `1.3.0`、界面标题栏 `v1.3.0`；旧库（`user_version=3`）首次启动原地升级到 `user_version=4` 并回填类型——`gh`（1 个 SKILL.md）→ 技能、`superpowers`（15 个 SKILL.md）→ 技能包（概览显示技能包横幅与总开关）；技能库 251 个文件哈希全部不变、`data/skillmanager.db` 保留（`UPDATE_TEST_OK`）。
 
 - **V1.2.0 新功能真实 exe 冒烟（2026-12-20，隔离安装目录 + WebView2 CDP）**：`multi_zip_install`（一次安装 2 个 ZIP）、`install_auto_description` / `install_auto_version_license`（从根 SKILL.md 初始化）、`probe_description` / `probe_branch_license`（从 GitHub 链接探查，走系统代理）、`metadata_and_link_saved`、`folder_install`、`batch_metadata_import_partial` / `batch_metadata_applied`、`github_link_install` / `github_link_source_registered` 全部通过（`V12_SMOKE_OK`）；另以 `measure-startup.mjs --runs 5` 测得 V1.2.0 空库冷启动中位数 352.1 ms。
 - **`D:\APP\SkillManager` 应用内更新实测（2026-12-20）**：v1.1.0 旧版网络层未读取系统代理，在本机需要代理访问 GitHub 的环境会直连超时；v1.2.0 已修复并加入 Release API 限流回退。实测以同一 v1.2 代码的临时 v1.1.9 预升级包作为起点（保留原 `data/` 与 `vault/_packs/codebase-design`），在「设置 → 应用更新」检查到 v1.2.0、下载安装器并退出静默安装：更新后 exe 版本 `1.2.0`，技能库 10 个文件哈希不变、`data/skillmanager.db` 保留，设置页正常打开（`UPDATE_TEST_OK`）。
