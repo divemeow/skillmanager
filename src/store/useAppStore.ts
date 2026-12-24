@@ -1,7 +1,8 @@
 import { create } from "zustand";
 
-import { api, subscribeInstallJobEvents } from "@/lib/api";
+import { api, subscribeTaskEvents } from "@/lib/api";
 import type {
+  AgentCandidate,
   AgentInfo,
   AgentProbe,
   AppUpdateInfo,
@@ -13,9 +14,9 @@ import type {
   DuplicateSkip,
   FilterCounts,
   FilterMode,
+  BackgroundTask,
   InstallBatchResult,
   InstallInput,
-  InstallJob,
   MetadataImportResult,
   PackDetail,
   PackListItem,
@@ -131,21 +132,24 @@ const EMPTY_SCAN: SkillScanState = {
   last: null,
 };
 
-export const TERMINAL_JOB_STATUSES = new Set(["succeeded", "failed", "cancelled"]);
+export const TERMINAL_TASK_STATUSES = new Set(["succeeded", "failed", "cancelled"]);
 
-function mergeInstallJob(list: InstallJob[], job: InstallJob): InstallJob[] {
-  const index = list.findIndex((item) => item.id === job.id);
+function mergeTask(list: BackgroundTask[], task: BackgroundTask): BackgroundTask[] {
+  const index = list.findIndex((item) => item.id === task.id);
   if (index >= 0) {
     const existing = list[index];
+    // A retry restarts the same task id: accept its queued snapshot over a terminal one.
+    const isRestart = !TERMINAL_TASK_STATUSES.has(task.status) && task.phase === "等待重试";
     const existingIsNewer =
-      TERMINAL_JOB_STATUSES.has(existing.status) ||
-      (!TERMINAL_JOB_STATUSES.has(job.status) && Boolean(existing.startedAt) && !job.startedAt);
+      !isRestart &&
+      (TERMINAL_TASK_STATUSES.has(existing.status) ||
+        (!TERMINAL_TASK_STATUSES.has(task.status) && Boolean(existing.startedAt) && !task.startedAt));
     if (existingIsNewer) return list;
     const next = list.slice();
-    next[index] = job;
+    next[index] = task;
     return next;
   }
-  return [...list, job];
+  return [...list, task];
 }
 
 interface AppStore {
@@ -194,8 +198,9 @@ interface AppStore {
   probesError: string | null;
   skillScan: SkillScanState;
   appUpdate: AppUpdateInfo | null;
-  installJobs: InstallJob[];
-  jobsOpen: boolean;
+  tasks: BackgroundTask[];
+  tasksOpen: boolean;
+  agentCandidates: AgentCandidate[];
 
   init: () => Promise<void>;
   retryInit: () => Promise<void>;
@@ -222,11 +227,18 @@ interface AppStore {
   installSkill: (input: InstallInput) => Promise<boolean>;
   installSkills: (inputs: InstallInput[]) => Promise<InstallBatchResult | null>;
   startInstallJobs: (inputs: InstallInput[]) => Promise<boolean>;
-  openJobs: () => void;
-  closeJobs: () => void;
-  cancelInstallJob: (id: string) => Promise<void>;
-  clearFinishedJobs: () => Promise<void>;
-  handleInstallJobUpdate: (job: InstallJob) => Promise<void>;
+  openTasks: () => void;
+  closeTasks: () => void;
+  cancelTask: (id: string) => Promise<void>;
+  clearFinishedTasks: () => Promise<void>;
+  retryTask: (id: string) => Promise<void>;
+  handleTaskUpdate: (task: BackgroundTask) => Promise<void>;
+  startAgentScan: () => Promise<boolean>;
+  addAgentTarget: (path: string, label?: string) => Promise<boolean>;
+  startProbeScan: () => Promise<void>;
+  addCategory: (name: string) => Promise<boolean>;
+  renameCategory: (from: string, to: string) => Promise<boolean>;
+  deleteCategory: (name: string) => Promise<boolean>;
   importMetadata: (json: string) => Promise<MetadataImportResult | null>;
   openSettings: () => Promise<void>;
   closeSettings: () => void;
@@ -266,7 +278,7 @@ interface AppStore {
 }
 
 let initPromise: Promise<void> | null = null;
-let installJobsSubscribed = false;
+let tasksSubscribed = false;
 let listSeq = 0;
 let detailSeq = 0;
 let docSeq = 0;
@@ -391,7 +403,7 @@ export const useAppStore = create<AppStore>((set, get) => {
   const store: AppStore = {
     booted: false,
     bootError: null,
-    version: "1.3.1",
+    version: "1.3.2",
     workspace: null,
     dataDir: "",
     agents: [],
@@ -444,17 +456,18 @@ export const useAppStore = create<AppStore>((set, get) => {
     probesError: null,
     skillScan: EMPTY_SCAN,
     appUpdate: null,
-    installJobs: [],
-    jobsOpen: false,
+    tasks: [],
+    tasksOpen: false,
+    agentCandidates: [],
 
     init: async () => {
       if (initPromise) return initPromise;
       initPromise = (async () => {
-        if (!installJobsSubscribed) {
-          installJobsSubscribed = true;
-          subscribeInstallJobEvents({
-            onUpdate: (job) => {
-              void useAppStore.getState().handleInstallJobUpdate(job);
+        if (!tasksSubscribed) {
+          tasksSubscribed = true;
+          subscribeTaskEvents({
+            onUpdate: (task) => {
+              void useAppStore.getState().handleTaskUpdate(task);
             },
           }).catch(() => undefined);
         }
@@ -465,10 +478,10 @@ export const useAppStore = create<AppStore>((set, get) => {
           set({ booted: true, bootError: null });
           if (boot.workspace.configured) {
             try {
-              const jobs = await api.listInstallJobs();
-              if (jobs.length) set({ installJobs: jobs });
+              const tasks = await api.listTasks();
+              if (tasks.length) set({ tasks });
             } catch {
-              // Background job history is optional at boot.
+              // Background task history is optional at boot.
             }
             await get().loadListNow();
             const first =
@@ -911,72 +924,155 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     startInstallJobs: async (inputs) => {
-      const key = pendingKey("installJobsStart");
+      const key = pendingKey("tasksStart");
       if (get().pending[key]) return false;
       set((s) => ({ pending: { ...s.pending, [key]: true } }));
       try {
-        const jobs = await api.startInstallJobs(inputs);
-        if (jobs.length === 0) return false;
-        const immediate = jobs.filter((job) => TERMINAL_JOB_STATUSES.has(job.status));
-        const active = jobs.filter((job) => !TERMINAL_JOB_STATUSES.has(job.status));
+        const tasks = await api.startInstallJobs(inputs);
+        if (tasks.length === 0) return false;
+        const immediate = tasks.filter((task) => TERMINAL_TASK_STATUSES.has(task.status));
+        const active = tasks.filter((task) => !TERMINAL_TASK_STATUSES.has(task.status));
         if (active.length > 0) {
           set((state) => ({
-            installJobs: active.reduce(mergeInstallJob, state.installJobs),
-            jobsOpen: true,
+            tasks: active.reduce(mergeTask, state.tasks),
+            tasksOpen: true,
           }));
           get().addToast(
             "info",
-            `已创建 ${jobs.length} 个后台安装任务`,
-            "可在顶栏「安装任务」查看进度或取消；安装期间页面可正常操作。",
+            `已创建 ${tasks.length} 个后台任务`,
+            "可在顶栏「后台任务」查看进度或取消；安装期间页面可正常操作。",
           );
         } else {
-          set({ jobsOpen: true });
+          set({ tasksOpen: true });
         }
-        // A backend that completes jobs synchronously returns terminal snapshots;
+        // A backend that completes tasks synchronously returns terminal snapshots;
         // feed them through the same update path as background events.
-        for (const job of immediate) await get().handleInstallJobUpdate(job);
+        for (const task of immediate) await get().handleTaskUpdate(task);
         return true;
       } catch (error) {
-        get().addToast("error", "创建安装任务失败", errorMessage(error));
+        get().addToast("error", "创建后台任务失败", errorMessage(error));
         return false;
       } finally {
         set((s) => ({ pending: omitKey(s.pending, key) }));
       }
     },
 
-    openJobs: () => set({ jobsOpen: true }),
-    closeJobs: () => set({ jobsOpen: false }),
+    openTasks: () => set({ tasksOpen: true }),
+    closeTasks: () => set({ tasksOpen: false }),
 
-    cancelInstallJob: async (id) => {
-      const key = pendingKey("installJobCancel", id);
+    cancelTask: async (id) => {
+      const key = pendingKey("taskCancel", id);
       if (get().pending[key]) return;
       set((s) => ({ pending: { ...s.pending, [key]: true } }));
       try {
-        const job = await api.cancelInstallJob(id);
-        await get().handleInstallJobUpdate(job);
+        const task = await api.cancelTask(id);
+        await get().handleTaskUpdate(task);
       } catch (error) {
-        get().addToast("error", "取消安装任务失败", errorMessage(error));
+        get().addToast("error", "取消后台任务失败", errorMessage(error));
       } finally {
         set((s) => ({ pending: omitKey(s.pending, key) }));
       }
     },
 
-    clearFinishedJobs: async () => {
+    clearFinishedTasks: async () => {
       try {
-        const jobs = await api.clearFinishedInstallJobs();
-        set({ installJobs: jobs });
+        const tasks = await api.clearFinishedTasks();
+        set({ tasks });
       } catch (error) {
-        get().addToast("error", "清除安装任务失败", errorMessage(error));
+        get().addToast("error", "清除后台任务失败", errorMessage(error));
       }
     },
 
-    handleInstallJobUpdate: async (job) => {
-      const previous = get().installJobs.find((item) => item.id === job.id);
-      set((state) => ({ installJobs: mergeInstallJob(state.installJobs, job) }));
-      if (!TERMINAL_JOB_STATUSES.has(job.status)) return;
-      if (previous && previous.status === job.status) return;
-      if (job.status === "succeeded") {
-        const result = job.result;
+    retryTask: async (id) => {
+      const key = pendingKey("taskRetry", id);
+      if (get().pending[key]) return;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const task = await api.retryTask(id);
+        await get().handleTaskUpdate(task);
+      } catch (error) {
+        get().addToast("error", "重试后台任务失败", errorMessage(error));
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    handleTaskUpdate: async (task) => {
+      const previous = get().tasks.find((item) => item.id === task.id);
+      set((state) => ({ tasks: mergeTask(state.tasks, task) }));
+      if (task.taskType === "probe_scan") {
+        if (task.status === "queued" || task.status === "running") {
+          set({ probesLoading: true, probesError: null });
+        } else if (task.status === "succeeded") {
+          const probes = Array.isArray(task.data?.probes) ? (task.data?.probes as AgentProbe[]) : [];
+          set({ probes, probesLoading: false, probesError: null });
+        } else if (task.status === "failed") {
+          set({
+            probesLoading: false,
+            probesError: task.error?.message ?? task.message ?? "探查失败",
+          });
+        } else if (task.status === "cancelled") {
+          set({ probesLoading: false });
+        }
+        return;
+      }
+      if (task.taskType === "agent_scan") {
+        if (task.status === "succeeded") {
+          const raw = task.data?.candidates;
+          const candidates = Array.isArray(raw) ? (raw as AgentCandidate[]) : [];
+          set({ agentCandidates: candidates });
+          get().addToast(
+            "info",
+            "挂载目标扫描完成",
+            candidates.length > 0
+              ? `发现 ${candidates.length} 个可添加的目录，请在设置中选择需要添加的挂载目标（不会自动修改）。`
+              : "没有发现新的智能体框架目录；可手动添加目录。",
+          );
+        } else if (task.status === "failed") {
+          get().addToast(
+            "error",
+            "扫描挂载目标失败",
+            task.error?.message ?? task.message ?? "扫描失败",
+          );
+        }
+        return;
+      }
+      if (!TERMINAL_TASK_STATUSES.has(task.status)) return;
+      if (previous && previous.status === task.status) return;
+      if (task.taskType === "app_update_download") {
+        if (task.status === "succeeded") {
+          try {
+            const info = await api.getAppUpdateLatest();
+            if (info) set({ appUpdate: info });
+          } catch {
+            // Refresh is best-effort; the task data still carries the download path.
+          }
+          get().addToast("success", "安装包已下载", task.message);
+        } else if (task.status === "failed") {
+          get().addToast(
+            "error",
+            "下载应用更新失败",
+            [task.error?.message ?? task.message, task.hint].filter(Boolean).join(" "),
+          );
+        } else if (task.status === "cancelled") {
+          get().addToast("info", "已取消下载应用更新", task.message);
+        }
+        return;
+      }
+      if (task.taskType === "skill_update_scan") {
+        if (task.status === "failed") {
+          set((s) => ({ skillScan: { ...s.skillScan, running: false } }));
+          get().addToast(
+            "error",
+            "扫描技能更新失败",
+            task.error?.message ?? task.message ?? "扫描失败",
+          );
+        }
+        return;
+      }
+      if (task.taskType !== "install") return;
+      if (task.status === "succeeded") {
+        const result = task.result;
         const label = result ? packKindLabel(result.kind) : "技能";
         get().addToast(
           "success",
@@ -987,19 +1083,125 @@ export const useAppStore = create<AppStore>((set, get) => {
                   ? "单技能"
                   : `含 ${result.subSkills} 个子技能，可用总开关整体挂载`
               }`
-            : job.message,
+            : task.message,
         );
         await get().refreshBootstrap();
         await get().loadListNow({ silent: true });
         if (result && get().selectedSlug === result.slug) await get().refreshDetail();
-      } else if (job.status === "failed") {
+      } else if (task.status === "failed") {
         get().addToast(
           "error",
           "后台安装任务失败",
-          [job.error?.message ?? job.message, job.hint].filter(Boolean).join(" "),
+          [task.error?.message ?? task.message, task.hint].filter(Boolean).join(" "),
         );
-      } else if (job.status === "cancelled") {
-        get().addToast("info", "安装任务已取消", job.message);
+      } else if (task.status === "cancelled") {
+        get().addToast("info", "安装任务已取消", task.message);
+      }
+    },
+
+    startAgentScan: async () => {
+      const key = pendingKey("agentScan");
+      if (get().pending[key]) return false;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const task = await api.startAgentScan();
+        const immediate = TERMINAL_TASK_STATUSES.has(task.status);
+        await get().handleTaskUpdate(task);
+        if (!immediate) {
+          get().addToast("info", "已开始扫描挂载目标", "扫描在后台进行，完成后请在列表中选择需要添加的目录。");
+        }
+        return true;
+      } catch (error) {
+        get().addToast("error", "扫描挂载目标失败", errorMessage(error));
+        return false;
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    addAgentTarget: async (path, label) => {
+      const key = pendingKey("addAgent");
+      if (get().pending[key]) return false;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const boot = await api.addAgentTarget({ path, label: label ?? null });
+        applyBootstrap(boot);
+        set((state) => ({
+          agentCandidates: state.agentCandidates.filter(
+            (candidate) => candidate.path.toLowerCase() !== path.toLowerCase(),
+          ),
+        }));
+        await get().loadListNow({ silent: true });
+        const added =
+          boot.agents.find((agent) => agent.path.toLowerCase() === path.toLowerCase()) ??
+          boot.agents[boot.agents.length - 1];
+        get().addToast(
+          "success",
+          added ? `已添加挂载目标：${added.label}` : "已添加挂载目标",
+          added ? added.path : path,
+        );
+        return true;
+      } catch (error) {
+        get().addToast("error", "添加挂载目标失败", errorMessage(error));
+        return false;
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    startProbeScan: async () => {
+      set({ probesLoading: true, probesError: null });
+      try {
+        const task = await api.startProbeScan();
+        await get().handleTaskUpdate(task);
+      } catch (error) {
+        set({ probesLoading: false, probesError: errorMessage(error) });
+      }
+    },
+
+    addCategory: async (name) => {
+      try {
+        const categories = await api.addCategory(name);
+        set({ categories });
+        get().addToast("success", `已新增分类：${name.trim()}`);
+        return true;
+      } catch (error) {
+        get().addToast("error", "新增分类失败", errorMessage(error));
+        return false;
+      }
+    },
+
+    renameCategory: async (from, to) => {
+      try {
+        const categories = await api.renameCategory(from, to);
+        set((state) => ({
+          categories,
+          category: state.category === from ? to.trim() : state.category,
+        }));
+        await get().loadListNow({ silent: true });
+        if (get().selectedSlug) await get().refreshDetail();
+        get().addToast("success", `已重命名分类：${from} → ${to.trim()}`);
+        return true;
+      } catch (error) {
+        get().addToast("error", "重命名分类失败", errorMessage(error));
+        return false;
+      }
+    },
+
+    deleteCategory: async (name) => {
+      try {
+        const categories = await api.deleteCategory(name);
+        set((state) => ({
+          categories,
+          category: state.category === name ? null : state.category,
+        }));
+        await get().loadListNow({ silent: true });
+        if (get().selectedSlug) await get().refreshDetail();
+        get().addToast("success", `已删除分类：${name}`);
+        return true;
+      } catch (error) {
+        get().addToast("error", "删除分类失败", errorMessage(error));
+        return false;
       }
     },
 
@@ -1045,18 +1247,12 @@ export const useAppStore = create<AppStore>((set, get) => {
     closeEditProfile: () => set({ editProfileOpen: false }),
 
     loadProbes: async () => {
-      set({ probesLoading: true, probesError: null });
-      try {
-        const probes = await api.probeAgents();
-        set({ probes, probesLoading: false });
-      } catch (error) {
-        set({ probesLoading: false, probesError: errorMessage(error) });
-      }
+      await get().startProbeScan();
     },
 
     openProbe: async () => {
-      set({ probeOpen: true });
-      await get().loadProbes();
+      set({ probes: null, probeOpen: true, probesError: null });
+      await get().startProbeScan();
     },
     closeProbe: () => set({ probeOpen: false }),
     closeDuplicateDialog: () => set({ duplicateDialog: null }),
@@ -1224,9 +1420,16 @@ export const useAppStore = create<AppStore>((set, get) => {
       if (get().pending[key]) return;
       set((s) => ({ pending: { ...s.pending, [key]: true } }));
       try {
-        const info = await api.downloadAppUpdate(assetName);
-        set({ appUpdate: info });
-        get().addToast("success", "安装包已下载", info.downloadedPath ?? info.message);
+        const task = await api.startAppUpdateDownload(assetName);
+        const immediate = TERMINAL_TASK_STATUSES.has(task.status);
+        await get().handleTaskUpdate(task);
+        if (!immediate) {
+          get().addToast(
+            "info",
+            "已加入后台下载任务",
+            "可在顶栏「后台任务」查看进度；下载完成后会提示退出并安装。",
+          );
+        }
       } catch (error) {
         get().addToast("error", "下载更新失败", errorMessage(error));
       } finally {

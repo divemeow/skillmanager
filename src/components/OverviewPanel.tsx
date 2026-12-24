@@ -257,16 +257,6 @@ export function OverviewPanel() {
             </span>
           </div>
         )}
-        {pack.kind === "bundle" && (
-          <div className="flex items-start gap-2.5 rounded-xl border border-primary/25 bg-accent/45 px-4 py-3 text-[12.5px] leading-relaxed text-accent-foreground">
-            <Layers className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <span>
-              <strong className="font-semibold">技能包：</strong>
-              这个目录整合了 {formatNumber(pack.skillCount)} 个子技能（常见于 GitHub 技能合集仓库）。右侧总开关会把整个技能包一次性挂载/撤下，包内子技能不单独挂载；类型判定可在「编辑资料与依赖」中手动修正。
-            </span>
-          </div>
-        )}
-
         <section className="rounded-2xl border border-border/85 bg-card p-5 shadow-sm">
           <div className="flex flex-wrap items-center gap-2">
             <Sparkles className="size-4 text-primary" aria-hidden="true" />
@@ -466,8 +456,21 @@ export function OverviewPanel() {
               </span>
             </MetaItem>
             <MetaItem label="来源仓库" className="col-span-2">
-              <span className="block truncate font-mono text-xs" title={pack.repo || "本地技能"}>
-                {pack.repo || "本地技能（未登记远端仓库）"}
+              <span className="flex items-center gap-1.5">
+                <span className="min-w-0 flex-1 truncate font-mono text-xs" title={pack.repo || "本地技能"}>
+                  {pack.repo || "本地技能（未登记远端仓库）"}
+                </span>
+                {pack.repo && (
+                  <button
+                    type="button"
+                    aria-label="复制来源仓库"
+                    title="复制来源仓库"
+                    onClick={() => void copyText(pack.repo, "已复制来源仓库")}
+                    className="grid size-5 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <Copy className="size-3" aria-hidden="true" />
+                  </button>
+                )}
               </span>
             </MetaItem>
             <MetaItem label="最近扫描" className="col-span-2">
@@ -706,6 +709,15 @@ export function OverviewPanel() {
                   {pack.owner}/{pack.repoSlug}
                   <ExternalLink className="size-3" aria-hidden="true" />
                 </button>
+                <button
+                  type="button"
+                  aria-label="复制来源仓库链接"
+                  title="复制来源仓库链接"
+                  onClick={() => void copyText(pack.url, "已复制来源仓库链接")}
+                  className="grid size-5 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Copy className="size-3" aria-hidden="true" />
+                </button>
                 <Badge tone="outline" className="font-mono">
                   分支 {pack.branch || "默认"}
                 </Badge>
@@ -758,6 +770,17 @@ export function OverviewPanel() {
                 >
                   打开官方链接
                   <ExternalLink className="size-3" aria-hidden="true" />
+                </button>
+              )}
+              {pack.url && (
+                <button
+                  type="button"
+                  aria-label="复制官方链接"
+                  title="复制官方链接"
+                  onClick={() => void copyText(pack.url, "已复制官方链接")}
+                  className="ml-1 inline-flex align-middle text-muted-foreground outline-none transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Copy className="size-3" aria-hidden="true" />
                 </button>
               )}
               <div className="mt-2 flex flex-wrap items-center gap-3">

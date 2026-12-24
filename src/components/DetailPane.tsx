@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 import {
   AlertTriangle,
+  Copy,
   FileText,
   LayoutDashboard,
   MousePointerClick,
@@ -106,6 +107,7 @@ export function DetailPane() {
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const selectPack = useAppStore((s) => s.selectPack);
   const togglePack = useAppStore((s) => s.togglePack);
+  const copyText = useAppStore((s) => s.copyText);
 
   const pack = detail?.pack;
 
@@ -174,6 +176,15 @@ export function DetailPane() {
             <h1 className="min-w-0 break-all text-[22px] font-semibold leading-tight tracking-[-0.02em] text-foreground">
               {pack.name}
             </h1>
+            <button
+              type="button"
+              aria-label={`复制名称 ${pack.name}`}
+              title="复制名称"
+              onClick={() => void copyText(pack.name, "已复制名称")}
+              className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Copy className="size-3.5" aria-hidden="true" />
+            </button>
             <RiskBadge level={pack.riskLevel} />
             <Badge className="font-tabular">
               {pack.kind === "skill"
@@ -250,7 +261,9 @@ export function DetailPane() {
               </TabsList>
             </Tabs>
             <span className="hidden text-[11px] text-muted-foreground/80 xl:inline">
-              一个顶层技能 = 挂载目录中的一条目录联接（含全部子技能）
+              {pack.kind === "skill"
+                ? "单技能"
+                : `${packKindLabel(pack.kind)}（拥有 ${formatNumber(pack.skillCount)} 个子技能）`}
             </span>
           </div>
         </header>

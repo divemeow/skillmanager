@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 
 import type { AgentInfo, FilterMode, PackListItem } from "@/lib/types";
-import { cn, formatNumber, packKindLabel } from "@/lib/utils";
+import { cn, formatNumber, packKindLabel, packRepoLabel } from "@/lib/utils";
 import { EMPTY_AGENT_IDS, pendingKey, useAppStore } from "@/store/useAppStore";
 
 import {
@@ -36,7 +36,7 @@ import {
   TooltipProvider,
 } from "./ui/primitives";
 
-const PACK_ROW_HEIGHT = 116;
+const PACK_ROW_HEIGHT = 126;
 
 function CategoryDropdown() {
   const categories = useAppStore((s) => s.categories);
@@ -97,6 +97,8 @@ const PackRow = memo(function PackRow({
   onToggle,
   onToggleSelection,
 }: PackRowProps) {
+  const repoLabel = packRepoLabel(pack) || "本地";
+  const repoPath = `${repoLabel}\\${pack.name}`;
   const mounted = agents.filter((a) => pack.mountedAgents.includes(a.id));
   const selectedMounted = selectedAgents.filter((id) => pack.mountedAgents.includes(id)).length;
   const total = selectedAgents.length;
@@ -120,7 +122,7 @@ const PackRow = memo(function PackRow({
         }
       }}
       className={cn(
-        "flex h-[108px] cursor-pointer flex-col rounded-xl border bg-card px-2.5 py-2.5 text-left outline-none transition-all duration-150",
+        "flex h-[124px] cursor-pointer flex-col rounded-xl border bg-card px-2.5 py-2.5 text-left outline-none transition-all duration-150",
         "hover:border-primary/35 hover:shadow-md hover:shadow-black/[0.04]",
         "focus-visible:ring-2 focus-visible:ring-ring/60",
         selected
@@ -156,6 +158,13 @@ const PackRow = memo(function PackRow({
         <Badge className="h-[18px] px-1.5 text-[10.5px] font-tabular" title={`类型：${packKindLabel(pack.kind)}`}>
           {pack.kind === "skill" ? "技能" : `${pack.skillCount} 子技能`}
         </Badge>
+      </div>
+
+      <div
+        className="mt-0.5 truncate font-mono text-[10.5px] leading-[14px] text-muted-foreground/85"
+        title={repoPath}
+      >
+        {repoPath}
       </div>
 
       <p
@@ -250,7 +259,7 @@ function ListSkeleton() {
   return (
     <div className="space-y-2 px-0.5" aria-label="加载中" role="status">
       {Array.from({ length: 6 }).map((_, index) => (
-        <div key={index} className="h-[108px] rounded-xl border border-border/70 bg-card p-2.5">
+        <div key={index} className="h-[124px] rounded-xl border border-border/70 bg-card p-2.5">
           <div className="flex items-center gap-2">
             <Skeleton className="size-4 rounded" />
             <Skeleton className="h-3.5 w-2/5" />
@@ -351,7 +360,6 @@ export function Sidebar() {
   const filters: Array<{ value: FilterMode; label: string; count: number }> = [
     { value: "all", label: "全部", count: counts.all },
     { value: "enabled", label: "已挂载", count: counts.enabled },
-    { value: "risk", label: "有风险", count: counts.risk },
   ];
 
   const hasActiveFilters = Boolean(query.trim() || filter !== "all" || category);
@@ -397,7 +405,7 @@ export function Sidebar() {
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="ml-auto min-w-0">
+            <div className="min-w-0">
               <CategoryDropdown />
             </div>
           </div>

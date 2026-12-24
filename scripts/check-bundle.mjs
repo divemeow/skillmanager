@@ -38,7 +38,7 @@ for (const ref of [...initialRefs].sort()) {
 const assetsDir = path.join(dist, "assets");
 const assets = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : [];
 const dynamicChunks = assets.filter((name) =>
-  /^(SkillDocPanel|SecurityPanel|SettingsDialog|ProbePanel|ImportSkillDialog|MetadataImportDialog|InstallJobsDialog)-.*\.js$/.test(name),
+  /^(SkillDocPanel|SecurityPanel|SettingsDialog|ProbePanel|ImportSkillDialog|MetadataImportDialog|TasksDialog)-.*\.js$/.test(name),
 );
 const mockChunks = assets.filter((name) => /^mock-.*\.js$/.test(name));
 
@@ -64,14 +64,14 @@ if (!dynamicChunks.some((name) => name.startsWith("SecurityPanel-"))) {
 if (!dynamicChunks.some((name) => name.startsWith("MetadataImportDialog-"))) {
   errors.push("缺少懒加载的 MetadataImportDialog chunk");
 }
-if (!dynamicChunks.some((name) => name.startsWith("InstallJobsDialog-"))) {
-  errors.push("缺少懒加载的 InstallJobsDialog chunk");
+if (!dynamicChunks.some((name) => name.startsWith("TasksDialog-"))) {
+  errors.push("缺少懒加载的 TasksDialog chunk");
 }
 if (mockChunks.length > 0) {
   errors.push(`生产构建不应包含 Mock chunk：${mockChunks.join(", ")}`);
 }
 for (const ref of initialRefs) {
-  if (/^(SkillDocPanel|SecurityPanel|SettingsDialog|ProbePanel|ImportSkillDialog|MetadataImportDialog|InstallJobsDialog|mock)-/.test(path.basename(ref))) {
+  if (/^(SkillDocPanel|SecurityPanel|SettingsDialog|ProbePanel|ImportSkillDialog|MetadataImportDialog|TasksDialog|mock)-/.test(path.basename(ref))) {
     errors.push(`懒加载 chunk 不应出现在首屏静态引用中：${ref}`);
   }
 }

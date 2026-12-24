@@ -158,7 +158,7 @@ export default function ImportSkillDialog() {
       ? "只需包含至少一个 SKILL.md；自动过滤 .git、node_modules、__MACOSX，最大 200 MB / 20,000 个文件。"
       : kind === "zip"
         ? "支持一次选择多个 ZIP；每个包自动过滤 .git、node_modules、__MACOSX，拒绝越界路径，最大 200 MB / 20,000 个文件。"
-        : "每行一个 GitHub 仓库链接，支持 /tree/<分支>/<子目录> 与指向 SKILL.md 的 /blob/ 链接。提交后作为后台任务下载安装，可关闭窗口继续操作，在顶栏「安装任务」查看进度或取消；无法解析的仓库会给出明确提示与手动安装指引。";
+        : "每行一个 GitHub 仓库链接，支持 /tree/<分支>/<子目录> 与指向 SKILL.md 的 /blob/ 链接。提交后作为后台任务下载安装，可关闭窗口继续操作，在顶栏「后台任务」查看进度、取消或重试；无法解析的仓库会给出明确提示与手动安装指引。";
 
   return (
     <Dialog open onOpenChange={(next) => !next && !busy && closeImport()}>
@@ -313,7 +313,7 @@ export default function ImportSkillDialog() {
           )}
 
           <div className="rounded-xl border border-border/75 bg-muted/40 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
-            安装完成后会自动增量扫描并选中新技能，并按 SKILL.md 数量判定类型：只有一个 SKILL.md → 技能；整合多个 SKILL.md 的合集仓库 → 技能包（整包由一个总开关挂载）。GitHub 链接以后台任务执行，可在顶栏「安装任务」查看进度或取消；SkillManager 只检测依赖，不会自动安装任何依赖。元数据/官方链接可能为空，可在右侧「编辑资料与依赖」手动填写（含类型修正），或通过顶栏「批量元数据」导入 AI 生成的 JSON。
+            安装完成后会自动增量扫描并选中新技能，并按 SKILL.md 数量判定类型：只有一个 SKILL.md → 技能；整合多个 SKILL.md 的合集仓库 → 技能包（整包由一个总开关挂载）。GitHub 链接以后台任务执行，可在顶栏「后台任务」查看进度、取消或重试；SkillManager 只检测依赖，不会自动安装任何依赖。元数据/官方链接可能为空，可在右侧「编辑资料与依赖」手动填写（含类型修正），或通过顶栏「批量元数据」导入 AI 生成的 JSON。
           </div>
         </div>
 

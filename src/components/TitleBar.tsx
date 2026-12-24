@@ -38,11 +38,11 @@ export function TitleBar() {
   const rescan = useAppStore((s) => s.rescan);
   const openImport = useAppStore((s) => s.openImport);
   const openMetadataImport = useAppStore((s) => s.openMetadataImport);
-  const openJobs = useAppStore((s) => s.openJobs);
-  const installJobs = useAppStore((s) => s.installJobs);
+  const openTasks = useAppStore((s) => s.openTasks);
+  const tasks = useAppStore((s) => s.tasks);
   const openSettings = useAppStore((s) => s.openSettings);
 
-  const activeJobCount = installJobs.filter((job) => job.status === "queued" || job.status === "running").length;
+  const activeTaskCount = tasks.filter((task) => task.status === "queued" || task.status === "running").length;
 
   const scanning = scan.state === "scanning";
   const rescanPending = Boolean(pending[pendingKey("rescan")]);
@@ -201,22 +201,22 @@ export function TitleBar() {
                   批量元数据
                 </Button>
               </Tip>
-              <Tip label="查看后台安装任务：进度、结果与取消" side="bottom">
+              <Tip label="查看后台任务：安装、更新扫描、应用下载、进度与重试/取消" side="bottom">
                 <Button
                   variant="outline"
                   size="sm"
                   className="h-7 gap-1.5 px-2.5 text-xs"
-                  onClick={openJobs}
-                  aria-label="安装任务"
+                  onClick={openTasks}
+                  aria-label="后台任务"
                 >
                   <ListTodo className="size-3.5" aria-hidden="true" />
-                  安装任务
-                  {activeJobCount > 0 && (
+                  后台任务
+                  {activeTaskCount > 0 && (
                     <span
-                      data-testid="install-job-active-count"
+                      data-testid="task-active-count"
                       className="ml-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 font-tabular text-[10px] font-semibold text-primary-foreground"
                     >
-                      {activeJobCount}
+                      {activeTaskCount}
                     </span>
                   )}
                 </Button>

@@ -1,9 +1,9 @@
-# SkillManager V1.3.1 规格说明书（SPEC）
+# SkillManager V1.3.2 规格说明书（SPEC）
 
-> 状态：V1.3.1 增量已锁定（V1.0.0 基线 + §13 / §14 / §15 / §16 增补）  
-> 生效日期：2026-12-23（V1.0.0 基线 2026-12-19）  
+> 状态：V1.3.2 增量已锁定（V1.0.0 基线 + §13 / §14 / §15 / §16 / §17 增补）  
+> 生效日期：2026-12-24（V1.0.0 基线 2026-12-19）  
 > 规格地位：**文档即源码。SPEC 是唯一真实数据源。** 任何实现必须先能追溯到本文件中的条款；实现需要偏离时，先修改本 SPEC、写明理由与影响，再改代码。  
-> **优先级：§16 是 V1.3.1 的增量规格，与前文（含 §13 / §14 / §15）冲突时一律以 §16 为准；§15 优先于 §14，§14 优先于 §13，§13 仍优先于 §1–§11。**  
+> **优先级：§17 是 V1.3.2 的增量规格，与前文（含 §13–§16）冲突时一律以 §17 为准；§16 优先于 §15，§15 优先于 §14，§14 优先于 §13，§13 仍优先于 §1–§11。**  
 > 诊断依据：`DIAGNOSIS.md`（阶段 0 输出）
 
 ---
@@ -473,6 +473,7 @@ npm run bench:ui
 | 2026-12-20 | 1.2.0 | 新增 §14（优先级最高）：ZIP 多选与批量安装（`install_skills_batch`）；技能元数据/官方链接编辑与 schema v3 回填；批量元数据 JSON 导入与 AI 提示词；GitHub 仓库链接安装（`kind=github`）；从 GitHub 链接探查仓库级基础元数据；v1.2.0 发布与自更新验证 |
 | 2026-12-23 | 1.3.0 | 新增 §15（优先级最高）：重新引入「技能包」作为**类型标签**（`kind=skill/bundle`，schema v4 + `kind_source`），按 SKILL.md 布局自动判定、可手动/批量导入修正且重扫不覆盖；安装结果与列表/详情/编辑界面区分技能与技能包；元数据 AI 提示词按类型分别指导整包/单技能概述。**修订 §13 的「不再使用技能包概念」**：理由——GitHub 上大量仓库是多技能合集，与单技能仓库不加区分会误导安装与元数据生成；技能包只是类型标签，挂载模型不变（仍一条顶层联接 + 总开关，§13.3 不变更） |
 | 2026-12-23 | 1.3.1 | 新增 §16（优先级最高）：GitHub 链接安装改为后台异步任务（`start_install_jobs` / `list_install_jobs` / `cancel_install_job` / `clear_finished_install_jobs` + `install-job:update` 事件 + 顶栏「安装任务」入口与进度/取消 UI），不再用模态框阻塞页面；GitHub 解析增强（`/blob/<分支>/…/SKILL.md` 链接、单技能仓库根 SKILL.md 重复副本去重、无可解析 SKILL.md/下载失败时给出明确提示与手动安装引导）；版本号规则改为每次更新递增 0.0.1（1.3.0 → 1.3.1：patch 位 +1） |
+| 2026-12-24 | 1.3.2 | 新增 §17（优先级最高）：统一后台任务调度（network 串行 / local 并行、失败自动重试退避、手动重试、取消；install / skill_update_scan / app_update_download / agent_scan / probe_scan 五类任务与 `task:update` 事件；`TasksDialog` 取代安装任务面板）；自动扫描更新开关与可填写 1–365 天间隔（空闲 5 秒入队、记录 `last_skill_scan_at`）；技能名/来源仓库链接复制；左侧名称下方显示「仓库\名称」；概览精简为「技能包（拥有 N 个子技能）」并删除旧顶层技能说明；挂载目标手动添加目录与后台扫描候选（用户确认后添加）；系统托盘留存与开机自启（默认关闭，HKCU Run `--hidden` 仅托盘启动）；移除「有风险」筛选并左对齐「全部分类」；分类管理（新增/重命名/删除并同步主界面）；探查内置技能单行下拉与后台扫描按钮 |
 
 ---
 
@@ -728,3 +729,69 @@ npm run bench:ui
 - `npm run verify:web` 通过；新增 store 测试：GitHub 链接经 `startInstallJobs` 异步创建任务并完成、失败任务带 hint、取消任务；`check-bundle.mjs` 断言 7 个懒加载 chunk（含 `InstallJobsDialog`）。
 - 版本号三处一致为 `1.3.1`（`scripts/verify-release.mjs` 断言同步）；`CHANGELOG.md` 增加 `1.3.1 - 2026-12-23`；Git 标签 `v1.3.1`；GitHub Release v1.3.1 含 NSIS 安装器、便携 zip 与 SHA256SUMS。
 - 真实验证：以 5 个指定仓库链接在隔离环境逐个验证「解析→下载→安装→类型判定」（4 个技能包 + humanizer 技能），并额外验证一个无 SKILL.md 的仓库给出明确提示与引导；在已安装的 `D:\APP\SkillManager`（v1.3.0）上通过应用内「设置 → 应用更新」检查到 v1.3.1、下载并退出安装，验证更新后版本为 1.3.1、`data/` 数据保留。
+
+---
+
+## 17. V1.3.2 增量规格（2026-12-24，优先级最高）
+
+> 需求来源：用户 12 项迭代需求（R1–R12）。核心是把所有后台工作统一到一个可并行/限流/重试的任务队列，并补齐复制、同名区分、概览精简、挂载目标管理、托盘与开机自启、筛选与分类管理、探查面板优化。版本号按 §16 规则递增为 1.3.2。
+
+### 17.1 统一后台任务调度（R1/R6）
+
+- **`tasks.rs` 取代 `install_jobs.rs`**：`TaskStore` 存于 `AppStateInner.tasks`，DTO `BackgroundTask { id, taskType, lane, title, source, kind, status, phase, progress, message, error, result, data, hint, retryCount, maxRetries, createdAt, startedAt, finishedAt }`，事件 `task:update`（每次入队/状态/进度变化推送）。
+- **双通道**：`network` 通道并发上限 1（串行）执行 `install`、`skill_update_scan`、`app_update_download`；`local` 通道并发上限 2（并行）执行 `agent_scan`、`probe_scan`。调度线程按各通道运行中数量派发排队任务，任务结束或新任务入队时唤醒。
+- **重试 / 退避**：网络通道任务遇到 `IO` 错误且 `retryCount < maxRetries`（install 2、app_update_download 2、skill_update_scan 1）时自动回到 `queued`，延迟 `2^retryCount` 秒（2s、4s）后重试并提示「第 k/max 次」；校验类错误（`INVALID_ARGUMENT`/`CONFLICT`/`NOT_FOUND`）与本地通道不自动重试。`retry_task` 可将 `failed`/`cancelled` 任务重置后重新入队。
+- **取消**：`cancel_task`；`queued` 立即标记 `cancelled`；`running` 置取消标志，在下载分块循环、扫描来源循环或阶段边界中止，清理 staging / `.part`，状态 `cancelled`（`CANCELLED` 错误码为内部中止信号）。
+- **命令**：`start_install_jobs({ inputs }) -> [BackgroundTask]`、`list_tasks() -> [BackgroundTask]`、`cancel_task({ id })`、`clear_finished_tasks()`、`retry_task({ id })`、`start_agent_scan()`、`start_probe_scan()`、`start_app_update_download({ assetName })`（同一资产的活动任务复用）；`scan_skill_updates` 改为入队 `skill_update_scan`（已有活动任务返回 `SCAN_RUNNING`），任务运行中仍发出 `skill-update:progress` / `skill-update:complete` 事件驱动设置页进度条；`maybe_auto_update` 在开启自动扫描且距上次技能扫描超过间隔时入队该任务（不等待、启动时不立即执行，仍由前端空闲 5 秒后触发）。
+- **应用更新下载入队**：`updates::download_app_update_asset_with` 支持进度/取消回调；手动点击下载与自动下载（`check_app_update_flow` / `maybe_auto_update` 中 `autoUpdateDownload`）均通过 `start_app_update_download` 入队，不再同步阻塞命令；任务完成更新 `app_update_latest` meta，前端收到任务终态后刷新 `appUpdate`。
+- **前端**：顶栏「后台任务」按钮（`aria-label="后台任务"`，进行中数量徽标）打开懒加载 `TasksDialog`（原 `InstallJobsDialog` 移除）：显示类型（安装 / 扫描技能更新 / 下载应用更新 / 扫描挂载目标 / 探查内置技能）、来源或标题、状态、进度条、重试次数、结果类型、错误信息与 hint，提供取消、重试、打开来源页面与清除已完成。store 以 `tasks`/`tasksOpen` 及 `startInstallJobs/openTasks/closeTasks/cancelTask/clearFinishedTasks/retryTask/handleTaskUpdate` 管理；Mock 以同步事件总线 + 定时任务队列模拟。
+
+### 17.2 自动扫描更新（R1）
+
+- 偏好 `auto_check_updates` 语义为「自动扫描更新」（默认关闭）；`auto_check_interval_days` 允许任意 1–365 天（`sanitize_prefs` clamp，取消枚举；0→1）；新增 `last_skill_scan_at`（meta `last_skill_scan_at` 持久化，扫描任务终态记录，设置页显示）；`last_update_check_at` 继续记录应用更新检查。间隔判断：距上次记录超过 N 天才再次入队；无记录视为到期。
+- 设置 →「应用更新」：开关文案改为「自动扫描更新」，间隔改为数字输入（1–365，可手动填写，回车/失焦保存）。
+
+### 17.3 复制能力（R2）
+
+- 详情标题旁新增「复制名称」按钮（复制技能/技能包名称）。概览「来源仓库」MetaItem 与「来源与更新」卡片在保留点击跳转的同时提供「复制来源仓库 / 复制来源仓库链接」按钮；无 GitHub 来源时提供「复制官方链接」。复制统一经 `copyText` 写入剪贴板并 toast 提示。
+
+### 17.4 左侧同名区分（R3）
+
+- `PackListItem` 新增 `repo`、`owner`、`repo_slug`；左侧条目名称下方新增小字号等宽行 `仓库路径\名称`（`owner/repoSlug\name`；无 owner 时 `repo\name`；否则 `本地\name`）。行高 108→124px，`PACK_ROW_HEIGHT=126`。
+
+### 17.5 概览文案精简（R4）
+
+- 删除概览顶部技能包长说明横幅与详情「一个顶层技能 = 挂载目录中的一条目录联接（含全部子技能）」文字；原位置显示类型摘要：技能包 `技能包（拥有 N 个子技能）`、组合技能 `组合技能（拥有 N 个子技能）`、单技能 `单技能`。
+
+### 17.6 挂载目标管理（R5）
+
+- 设置 →「挂载目标」新增「手动添加目录…」（系统目录选择 → `add_agent_target({ path, label?, id? }) -> Bootstrap`：绝对路径且为存在目录、按路径去重、生成唯一 id/label、写入 `data/agents.json` 并把新目标加入 `visibleAgents`）与「自动扫描」（`agent_scan` local 后台任务，只读扫描内置已知目标与 `<home>/*/skills` 候选，结果写入任务 `data.candidates`；设置页列出候选并提供逐项「添加」或「忽略全部」，**绝不自动修改挂载目标**）。
+- `agents.rs` 新增 `save_agents`、`add_agent_target`、`scan_agent_candidates`；Mock 同步实现。
+
+### 17.7 系统托盘与开机自启（R7/R8）
+
+- 偏好新增 `keep_tray: bool`（默认 false）与 `autostart: bool`（默认 false）。
+- **托盘**（`tray.rs`，Tauri `tray-icon` 特性）：`sync_tray(app, visible)` 按需创建/移除图标（id `skillmanager-tray`）；左键单击显示并聚焦主窗口，右键菜单「显示主界面」「退出 SkillManager」；`update_prefs` 在 `keep_tray` 变化时同步托盘，失败则回滚偏好并返回错误。`keep_tray=true` 时主窗口 `CloseRequested` 被阻止并隐藏到托盘；默认 false 维持关闭即完全退出。
+- **开机自启**（`autostart.rs`，HKCU `Software\Microsoft\Windows\CurrentVersion\Run` 值 `SkillManager` = `"<exe>" --hidden`，不引入新依赖）：`update_prefs` 在 `autostart` 变化时写/删注册表，失败回滚并返回错误。以 `--hidden` 启动时窗口 `visible(false)` 不显示、创建托盘图标（即使 `keep_tray=false`），仅托盘运行；从托盘显示主窗口后按默认关闭行为处理。
+- 设置新增「系统集成」区：两个开关（默认关闭）及说明。
+
+### 17.8 左侧筛选与布局（R9/R11）
+
+- 删除「有风险」筛选按钮；筛选结构为「全部分类（下拉）+ 全部 / 已挂载」；移除「全部分类」外层 `ml-auto`，按钮左对齐。风险提示仍保留在详情「脚本与审计」页。
+
+### 17.9 分类管理（R10）
+
+- 托管分类列表持久化到 meta `categories`（默认 = 13 类内置分类）；`managed_categories`、`category_counts`（按托管顺序列出并含 0 计数，附加存在于 packs 但不在托管列表中的分类）；`bootstrap.categories` 与 `list_packs.categories` 均返回该列表。
+- 命令 `add_category({ name })`（1–40 字、非重复）、`rename_category({ from, to })`（目标不重复；批量更新 `packs.category` 并重建 FTS）、`delete_category({ name })`（至少保留一个分类；其下技能移到「效率方法」或第一个剩余分类并置 `category_source='auto'`，重建 FTS）；均返回最新 `CategoryCount[]`。
+- 设置 →「分类管理」：新增输入框/按钮、逐项行内重命名、删除确认（说明技能去向）并保留「按新规则重新分类全部技能」；store 的 `addCategory/renameCategory/deleteCategory` 更新 `categories` 与当前筛选并刷新列表/详情，侧栏分类同步更新。
+
+### 17.10 探查内置技能优化（R12）
+
+- `probe_scan` local 任务运行 `probe::probe_agents`，结果存入 `data.probes`；`openProbe`/`loadProbes` 通过任务执行（不阻塞界面）；`ProbePanel` 智能体选择改为单行 `<select>` 下拉（无横向滚动），标题文字右侧新增「扫描」按钮（loading 绑定探查状态）。
+
+### 17.11 V1.3.2 验收
+
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` 通过；新增 tasks 测试（调度执行与失败引导、排队取消与清理、网络重试退避策略、本地扫描结果）、db 分类管理与偏好测试、autostart 命令构造测试。
+- `npm run verify:web` 通过（store 测试覆盖后台任务/取消/重试/清理、分类管理同步、挂载目标扫描与用户确认添加、探查任务；7 个懒加载 chunk 含 `TasksDialog`）。
+- 版本号三处一致为 `1.3.2`；`CHANGELOG.md` 增加 `1.3.2 - 2026-12-24`；tag `v1.3.2`；Release v1.3.2 含安装器、便携 zip、SHA256SUMS。
+- 真实 exe 验证：隔离安装目录下验证任务面板（后台安装/扫描任务/取消/重试）、设置项持久化（自动扫描、托盘、开机自启注册表值）、分类管理与挂载目标添加；`D:\APP\SkillManager` 通过应用内「设置 → 应用更新」从 v1.3.1 升级到 v1.3.2，`data/` 保留。

@@ -126,7 +126,7 @@ describe("App end-to-end shell (mock backend)", () => {
     await waitFor(() => {
       expect(useAppStore.getState().probes?.length).toBe(8);
     });
-    fireEvent.click(screen.getByRole("button", { name: /Codex/ }));
+    fireEvent.change(screen.getByLabelText("选择要查看的智能体目录"), { target: { value: "codex" } });
     const builtin = await screen.findByText("imagegen");
     fireEvent.click(builtin);
     await waitFor(() => {

@@ -21,6 +21,9 @@ function listItem(overrides: Partial<PackListItem>): PackListItem {
     updateAvailable: false,
     suitableAgents: [],
     suitableModels: [],
+    repo: "",
+    owner: "",
+    repoSlug: "",
     ...overrides,
   };
 }

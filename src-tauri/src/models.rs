@@ -34,6 +34,12 @@ pub struct Prefs {
     pub update_repo: String,
     #[serde(default)]
     pub last_update_check_at: Option<String>,
+    #[serde(default)]
+    pub last_skill_scan_at: Option<String>,
+    #[serde(default)]
+    pub keep_tray: bool,
+    #[serde(default)]
+    pub autostart: bool,
 }
 
 impl Prefs {
@@ -61,6 +67,9 @@ impl Prefs {
                 .trim()
                 .to_string(),
             last_update_check_at: None,
+            last_skill_scan_at: None,
+            keep_tray: false,
+            autostart: false,
         }
     }
 }
@@ -164,6 +173,9 @@ pub struct PackListItem {
     pub update_available: bool,
     pub suitable_agents: Vec<String>,
     pub suitable_models: Vec<String>,
+    pub repo: String,
+    pub owner: String,
+    pub repo_slug: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -526,11 +538,16 @@ pub struct InstallResult {
     pub category: String,
 }
 
-/// Background install task (V1.3.1 §16.1). `status` ∈ queued | running | succeeded | failed | cancelled.
+/// Unified background task (V1.3.2 §17). `status` ∈ queued | running | succeeded | failed | cancelled.
+/// `task_type` ∈ install | skill_update_scan | app_update_download | agent_scan | probe_scan;
+/// `lane` ∈ network (serial) | local (parallel).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InstallJob {
+pub struct BackgroundTask {
     pub id: String,
+    pub task_type: String,
+    pub lane: String,
+    pub title: String,
     pub source: String,
     pub kind: String,
     pub status: String,
@@ -539,7 +556,10 @@ pub struct InstallJob {
     pub message: String,
     pub error: Option<AppError>,
     pub result: Option<InstallResult>,
+    pub data: Option<serde_json::Value>,
     pub hint: String,
+    pub retry_count: u32,
+    pub max_retries: u32,
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
@@ -547,8 +567,18 @@ pub struct InstallJob {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InstallJobIdInput {
+pub struct TaskIdInput {
     pub id: String,
+}
+
+/// A mount target candidate discovered by the background agent-directory scan.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCandidate {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

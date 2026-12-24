@@ -1,14 +1,12 @@
-use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
 use once_cell::sync::Lazy;
 use regex::Regex;
 use rusqlite::Connection;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 use crate::agents::AgentDef;
 use crate::db::{self, PackSource};
@@ -17,8 +15,8 @@ use crate::install::{
     effective_root, extract_zip_filtered, find_first_skill_md, unique_staging_dir,
 };
 use crate::models::{
-    AppUpdateAsset, AppUpdateInfo, AutoUpdateResult, SkillUpdateCompleteEvent, SkillUpdateInfo,
-    SkillUpdateProgressEvent, SkillUpdateResult, SourceProbeResult,
+    AppUpdateAsset, AppUpdateInfo, AutoUpdateResult, SkillUpdateInfo, SkillUpdateResult,
+    SourceProbeResult,
 };
 use crate::paths::{is_under, Workspace};
 use crate::state::AppStateInner;
@@ -821,74 +819,6 @@ pub fn apply_skill_update(
     })
 }
 
-pub fn start_skill_update_scan(app: AppHandle, inner: Arc<AppStateInner>) -> AppResult<bool> {
-    if inner
-        .skill_scan_lock
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Ok(false);
-    }
-    let (sources, stored): (Vec<PackSource>, HashMap<String, String>) = {
-        let core = inner.core.lock();
-        let sources = db::list_pack_sources(&core.db)?;
-        let mut stored = HashMap::new();
-        for source in &sources {
-            if let Ok((_, sha)) = db::remote_head(&core.db, &source.slug) {
-                if !sha.is_empty() {
-                    stored.insert(source.slug.clone(), sha);
-                }
-            }
-        }
-        (sources, stored)
-    };
-    let _handle = tauri::async_runtime::spawn_blocking(move || {
-        let total = sources.len();
-        let mut checked = 0usize;
-        let mut available = 0usize;
-        let mut failed = 0usize;
-        let mut available_slugs: Vec<String> = Vec::new();
-        for source in &sources {
-            let info =
-                check_skill_update_remote(source, stored.get(&source.slug).map(String::as_str));
-            {
-                let core = inner.core.lock();
-                let _ = db::save_pack_update(&core.db, &info);
-            }
-            checked += 1;
-            match info.status.as_str() {
-                "update_available" => {
-                    available += 1;
-                    available_slugs.push(source.slug.clone());
-                }
-                "error" => failed += 1,
-                _ => {}
-            }
-            let _ = app.emit(
-                "skill-update:progress",
-                SkillUpdateProgressEvent {
-                    done: checked,
-                    total,
-                    current: source.name.clone(),
-                    available,
-                    failed,
-                },
-            );
-        }
-        let _ = app.emit(
-            "skill-update:complete",
-            SkillUpdateCompleteEvent {
-                checked,
-                available,
-                failed,
-                available_slugs,
-            },
-        );
-        inner.skill_scan_lock.store(false, Ordering::SeqCst);
-    });
-    Ok(true)
-}
-
 // ---------------------------------------------------------------------------
 // Application self-update (GitHub Releases)
 // ---------------------------------------------------------------------------
@@ -1251,16 +1181,17 @@ pub fn check_app_update_flow(inner: &Arc<AppStateInner>) -> AppResult<AppUpdateI
     };
     let current = env!("CARGO_PKG_VERSION");
     let mut info = check_app_update_remote(&repo, current);
-    if auto_download && info.status == "update_available" {
-        if let Some(asset) = select_best_installer_asset(&info.assets) {
-            if let Ok(updated) = download_app_update_asset(inner, &asset.name) {
-                info = updated;
-            }
-        }
-    }
+    let latest_version = info.latest_version.clone();
     {
         let core = inner.core.lock();
         db::save_app_update_latest(&core.db, &info)?;
+    }
+    if auto_download && info.status == "update_available" {
+        if let Some(asset) = select_best_installer_asset(&info.assets) {
+            if crate::tasks::start_app_update_download(inner, &asset.name).is_ok() {
+                info.message = format!("发现新版本 v{latest_version}，安装包已加入后台下载队列");
+            }
+        }
     }
     Ok(info)
 }
@@ -1268,6 +1199,16 @@ pub fn check_app_update_flow(inner: &Arc<AppStateInner>) -> AppResult<AppUpdateI
 pub fn download_app_update_asset(
     inner: &Arc<AppStateInner>,
     asset_name: &str,
+) -> AppResult<AppUpdateInfo> {
+    download_app_update_asset_with(inner, asset_name, |_, _| true)
+}
+
+/// Downloads the installer asset, reporting progress and honouring cancellation
+/// (the progress callback returns `false` to abort). Used by the background task queue.
+pub fn download_app_update_asset_with(
+    inner: &Arc<AppStateInner>,
+    asset_name: &str,
+    on_progress: impl FnMut(u64, Option<u64>) -> bool,
 ) -> AppResult<AppUpdateInfo> {
     let safe_name = validate_asset_filename(asset_name)?;
     let (mut info, data_dir) = {
@@ -1286,8 +1227,9 @@ pub fn download_app_update_asset(
     if asset.size > MAX_APP_ASSET_BYTES {
         return Err(AppError::invalid("安装包体积超过下载上限"));
     }
+    std::fs::create_dir_all(data_dir.join("updates"))?;
     let dest = data_dir.join("updates").join(&safe_name);
-    download_url_to_file(&asset.url, &dest, MAX_APP_ASSET_BYTES, 15, 120)?;
+    download_url_to_file_with(&asset.url, &dest, MAX_APP_ASSET_BYTES, 15, 120, on_progress)?;
     info.downloaded_path = Some(dest.to_string_lossy().to_string());
     info.message = format!("新版本 v{} 安装包已下载", info.latest_version);
     {
@@ -1302,31 +1244,46 @@ fn parse_timestamp(value: &str) -> Option<chrono::NaiveDateTime> {
 }
 
 /// Called by the frontend a few seconds after the UI is ready. Never touches startup path.
+/// When enabled and the configured interval has elapsed, enqueues the skill-update
+/// scan and/or the app-update check through the unified background task queue.
 pub fn maybe_auto_update(inner: &Arc<AppStateInner>) -> AppResult<AutoUpdateResult> {
-    let (due, repo) = {
+    let (auto_check, interval_days, repo, last_app, last_skill) = {
         let core = inner.core.lock();
         let prefs = db::load_prefs(&core.db, &core.agents)?;
-        let last = db::meta_get(&core.db, "last_update_check_at")?.unwrap_or_default();
-        let due = if !prefs.auto_check_updates || prefs.update_repo.trim().is_empty() {
-            false
-        } else if prefs.auto_check_interval_days == 0 {
-            true
-        } else if let Some(last_dt) = parse_timestamp(&last) {
-            let now = chrono::Local::now().naive_local();
-            (now - last_dt).num_days() >= i64::from(prefs.auto_check_interval_days)
-        } else {
-            true
-        };
-        (due, prefs.update_repo.clone())
+        let last_app = db::meta_get(&core.db, "last_update_check_at")?.unwrap_or_default();
+        let last_skill = db::meta_get(&core.db, "last_skill_scan_at")?.unwrap_or_default();
+        (
+            prefs.auto_check_updates,
+            prefs.auto_check_interval_days,
+            prefs.update_repo.clone(),
+            last_app,
+            last_skill,
+        )
     };
-    if !due {
+    let now = chrono::Local::now().naive_local();
+    let due_since = |last: &str| -> bool {
+        match parse_timestamp(last) {
+            Some(last_dt) => (now - last_dt).num_days() >= i64::from(interval_days),
+            None => true,
+        }
+    };
+    if !auto_check {
+        return Ok(AutoUpdateResult {
+            skipped: true,
+            info: None,
+        });
+    }
+    // Auto skill-update scan: enqueued into the unified background task channel.
+    if due_since(&last_skill) {
+        let _ = crate::tasks::start_skill_update_scan(inner);
+    }
+    if repo.trim().is_empty() || !due_since(&last_app) {
         return Ok(AutoUpdateResult {
             skipped: true,
             info: None,
         });
     }
     let info = check_app_update_flow(inner)?;
-    let _ = repo;
     Ok(AutoUpdateResult {
         skipped: false,
         info: Some(info),

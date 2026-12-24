@@ -10,11 +10,11 @@ import type {
   BatchResult,
   Bootstrap,
   ClearResult,
+  BackgroundTask,
+  CategoryCount,
   InstallBatchInput,
   InstallBatchResult,
   InstallInput,
-  InstallJob,
-  InstallJobIdInput,
   InstallResult,
   ListQuery,
   MetadataImportInput,
@@ -44,6 +44,7 @@ import type {
   StartupMetrics,
   StartupReport,
   SummaryInput,
+  TaskIdInput,
   SummaryResult,
   ToggleInput,
   UrlInput,
@@ -152,18 +153,44 @@ export const api = {
     }),
 
   startInstallJobs: (inputs: InstallInput[]) =>
-    call<InstallJob[]>("start_install_jobs", {
+    call<BackgroundTask[]>("start_install_jobs", {
       input: { inputs } satisfies InstallBatchInput,
     }),
 
-  listInstallJobs: () => call<InstallJob[]>("list_install_jobs"),
+  listTasks: () => call<BackgroundTask[]>("list_tasks"),
 
-  cancelInstallJob: (id: string) =>
-    call<InstallJob>("cancel_install_job", {
-      input: { id } satisfies InstallJobIdInput,
+  cancelTask: (id: string) =>
+    call<BackgroundTask>("cancel_task", {
+      input: { id } satisfies TaskIdInput,
     }),
 
-  clearFinishedInstallJobs: () => call<InstallJob[]>("clear_finished_install_jobs"),
+  clearFinishedTasks: () => call<BackgroundTask[]>("clear_finished_tasks"),
+
+  retryTask: (id: string) =>
+    call<BackgroundTask>("retry_task", {
+      input: { id } satisfies TaskIdInput,
+    }),
+
+  startAgentScan: () => call<BackgroundTask>("start_agent_scan"),
+
+  startProbeScan: () => call<BackgroundTask>("start_probe_scan"),
+
+  startAppUpdateDownload: (assetName: string) =>
+    call<BackgroundTask>("start_app_update_download", {
+      input: { assetName } satisfies { assetName: string },
+    }),
+
+  addAgentTarget: (input: { path: string; label?: string | null; id?: string | null }) =>
+    call<Bootstrap>("add_agent_target", { input }),
+
+  addCategory: (name: string) =>
+    call<CategoryCount[]>("add_category", { input: { name } }),
+
+  renameCategory: (from: string, to: string) =>
+    call<CategoryCount[]>("rename_category", { input: { from, to } }),
+
+  deleteCategory: (name: string) =>
+    call<CategoryCount[]>("delete_category", { input: { name } }),
 
   probeSourceMetadata: (input: SourceProbeInput) =>
     call<SourceProbeResult>("probe_source_metadata", {
@@ -204,11 +231,6 @@ export const api = {
   checkAppUpdate: () => call<AppUpdateInfo>("check_app_update"),
 
   maybeAutoUpdate: () => call<AutoUpdateResult>("maybe_auto_update"),
-
-  downloadAppUpdate: (assetName: string) =>
-    call<AppUpdateInfo>("download_app_update", {
-      input: { assetName } satisfies { assetName: string },
-    }),
 
   installAppUpdate: () => call<void>("install_app_update"),
 
@@ -252,21 +274,19 @@ export async function subscribeScanEvents(handlers: ScanEventHandlers): Promise<
   };
 }
 
-export interface InstallJobEventHandlers {
-  onUpdate?: (payload: InstallJob) => void;
+export interface TaskEventHandlers {
+  onUpdate?: (payload: BackgroundTask) => void;
 }
 
-export async function subscribeInstallJobEvents(
-  handlers: InstallJobEventHandlers,
-): Promise<() => void> {
+export async function subscribeTaskEvents(handlers: TaskEventHandlers): Promise<() => void> {
   if (!isTauriRuntime() && (import.meta.env.DEV || import.meta.env.VITE_USE_MOCK === "1")) {
-    const { mockSubscribeInstallJobEvents } = await import("./mock");
-    return mockSubscribeInstallJobEvents((job) => handlers.onUpdate?.(job));
+    const { mockSubscribeTaskEvents } = await import("./mock");
+    return mockSubscribeTaskEvents((task) => handlers.onUpdate?.(task));
   }
   if (!isTauriRuntime()) {
     return () => undefined;
   }
-  const unlisten = await listen<InstallJob>("install-job:update", (e) =>
+  const unlisten = await listen<BackgroundTask>("task:update", (e) =>
     handlers.onUpdate?.(e.payload),
   );
   return () => unlisten();

@@ -46,8 +46,11 @@ pub struct CoreState {
 pub struct AppStateInner {
     pub core: Mutex<CoreState>,
     pub scan_lock: AtomicBool,
-    pub skill_scan_lock: AtomicBool,
-    pub install_jobs: Arc<crate::install_jobs::InstallJobStore>,
+    pub tasks: Arc<crate::tasks::TaskStore>,
+    /// Tauri app handle for emitting background task events (None in unit tests).
+    pub app: Option<tauri::AppHandle>,
+    /// True when launched by Windows autostart with `--hidden` (tray only, no window).
+    pub launch_hidden: bool,
     pub app_start: Instant,
     pub data_dir: PathBuf,
     pub trace_file: Option<PathBuf>,

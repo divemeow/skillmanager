@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod audit;
+pub mod autostart;
 pub mod classify;
 pub mod commands;
 pub mod db;
@@ -7,7 +8,6 @@ pub mod deps;
 pub mod error;
 pub mod frontmatter;
 pub mod install;
-pub mod install_jobs;
 pub mod legacy;
 pub mod models;
 pub mod mounts;
@@ -17,6 +17,8 @@ pub mod runtime_deps;
 pub mod scanner;
 pub mod sources;
 pub mod state;
+pub mod tasks;
+pub mod tray;
 pub mod updates;
 pub mod watcher;
 
@@ -72,6 +74,11 @@ pub fn run() {
             let core = CoreState::initialize(&data_dir, exe_dir.as_deref())?;
             let workspace = core.workspace.clone();
             let packs_dir = workspace.as_ref().map(|ws| ws.packs_dir.clone());
+            let keep_tray = crate::db::load_prefs(&core.db, &core.agents)
+                .map(|prefs| prefs.keep_tray)
+                .unwrap_or(false);
+            // Autostart launches with `--hidden`: only the tray icon appears, no window.
+            let launch_hidden = crate::autostart::launch_hidden_requested();
 
             let webview_dir = data_dir.join("webview");
             std::fs::create_dir_all(&webview_dir)?;
@@ -84,21 +91,50 @@ pub fn run() {
                     .resizable(true)
                     .decorations(false)
                     .shadow(true)
+                    .visible(!launch_hidden)
                     .data_directory(webview_dir)
                     .build()?;
-            let _ = window.show();
+            if !launch_hidden {
+                let _ = window.show();
+            }
 
             let inner = Arc::new(AppStateInner {
                 core: Mutex::new(core),
                 scan_lock: AtomicBool::new(false),
-                skill_scan_lock: AtomicBool::new(false),
-                install_jobs: Arc::new(crate::install_jobs::InstallJobStore::new()),
+                tasks: Arc::new(crate::tasks::TaskStore::new()),
+                app: Some(app.handle().clone()),
+                launch_hidden,
                 app_start,
                 data_dir,
                 trace_file: builder_trace,
                 watcher: Mutex::new(None),
             });
+
+            // "关闭后保留系统托盘图标": when enabled, closing the main window hides it to tray.
+            let close_window = window.clone();
+            let close_inner = inner.clone();
+            window.on_window_event(move |event| {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let keep = {
+                        let core = close_inner.core.lock();
+                        crate::db::load_prefs(&core.db, &core.agents)
+                            .map(|prefs| prefs.keep_tray)
+                            .unwrap_or(false)
+                    };
+                    if keep {
+                        api.prevent_close();
+                        let _ = close_window.hide();
+                    }
+                }
+            });
+
             app.manage(AppState::new(inner.clone()));
+
+            if keep_tray || launch_hidden {
+                if let Err(err) = crate::tray::sync_tray(app.handle(), true) {
+                    eprintln!("[skillmanager] 创建系统托盘图标失败：{err}");
+                }
+            }
 
             if let Some(packs_dir) = packs_dir {
                 if let Err(err) =
@@ -128,9 +164,17 @@ pub fn run() {
             commands::install_skill,
             commands::install_skills_batch,
             commands::start_install_jobs,
-            commands::list_install_jobs,
-            commands::cancel_install_job,
-            commands::clear_finished_install_jobs,
+            commands::list_tasks,
+            commands::cancel_task,
+            commands::clear_finished_tasks,
+            commands::retry_task,
+            commands::start_agent_scan,
+            commands::start_probe_scan,
+            commands::start_app_update_download,
+            commands::add_agent_target,
+            commands::add_category,
+            commands::rename_category,
+            commands::delete_category,
             commands::probe_source_metadata,
             commands::import_skill_metadata,
             commands::read_metadata_file,

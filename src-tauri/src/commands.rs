@@ -6,12 +6,12 @@ use crate::db;
 use crate::error::{codes, AppError, AppResult};
 use crate::legacy::import_legacy;
 use crate::models::{
-    AppUpdateInfo, AutoUpdateResult, BatchResult, Bootstrap, ClearResult, InstallBatchInput,
-    InstallBatchResult, InstallFailure, InstallInput, InstallJob, InstallJobIdInput, InstallResult,
-    ListQuery, MetadataImportInput, MetadataImportResult, PackDetail, PackListResponse, Prefs,
-    ReclassifyResult, ScanStarted, SkillDocument, SkillListResponse, SkillProfileInput,
-    SkillProfileResult, SkillUpdateInfo, SkillUpdateResult, SourceProbeInput, SourceProbeResult,
-    StartupMetrics, StartupReport, SummaryResult,
+    AppUpdateInfo, AutoUpdateResult, BackgroundTask, BatchResult, Bootstrap, CategoryCount,
+    ClearResult, InstallBatchInput, InstallBatchResult, InstallFailure, InstallInput,
+    InstallResult, ListQuery, MetadataImportInput, MetadataImportResult, PackDetail,
+    PackListResponse, Prefs, ReclassifyResult, ScanStarted, SkillDocument, SkillListResponse,
+    SkillProfileInput, SkillProfileResult, SkillUpdateInfo, SkillUpdateResult, SourceProbeInput,
+    SourceProbeResult, StartupMetrics, StartupReport, SummaryResult, TaskIdInput,
 };
 use crate::state::{report_ui_ready as write_ready, start_scan, AppState, CoreState, ScanMode};
 use crate::watcher;
@@ -96,6 +96,29 @@ pub struct AssetInput {
 #[serde(rename_all = "camelCase")]
 pub struct MetadataFileInput {
     pub path: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTargetInput {
+    pub path: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryNameInput {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryRenameInput {
+    pub from: String,
+    pub to: String,
 }
 
 fn resolve_agent_ids(
@@ -314,10 +337,33 @@ pub fn reclassify_all(state: State<'_, AppState>) -> AppResult<ReclassifyResult>
 }
 
 #[tauri::command]
-pub fn update_prefs(state: State<'_, AppState>, input: Prefs) -> AppResult<Prefs> {
+pub fn update_prefs(app: AppHandle, state: State<'_, AppState>, input: Prefs) -> AppResult<Prefs> {
     db::validate_update_repo(&input.update_repo)?;
     let core = state.inner.core.lock();
-    db::save_prefs(&core.db, &input, &core.agents)
+    let old = db::load_prefs(&core.db, &core.agents)?;
+    if input.autostart != old.autostart {
+        crate::autostart::set_autostart(input.autostart)?;
+    }
+    let saved = match db::save_prefs(&core.db, &input, &core.agents) {
+        Ok(saved) => saved,
+        Err(err) => {
+            if input.autostart != old.autostart {
+                let _ = crate::autostart::set_autostart(old.autostart);
+            }
+            return Err(err);
+        }
+    };
+    let visible = saved.keep_tray || state.inner.launch_hidden;
+    if let Err(err) = crate::tray::sync_tray(&app, visible) {
+        let mut revert = saved.clone();
+        revert.keep_tray = old.keep_tray;
+        let _ = db::save_prefs(&core.db, &revert, &core.agents);
+        if input.autostart != old.autostart {
+            let _ = crate::autostart::set_autostart(old.autostart);
+        }
+        return Err(err);
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -376,38 +422,98 @@ pub async fn install_skills_batch(
 
 #[tauri::command]
 pub fn start_install_jobs(
-    app: AppHandle,
     state: State<'_, AppState>,
     input: InstallBatchInput,
-) -> AppResult<Vec<InstallJob>> {
-    let emit: crate::install_jobs::JobEmitter = std::sync::Arc::new(move |job| {
-        use tauri::Emitter;
-        let _ = app.emit(crate::install_jobs::EVENT_INSTALL_JOB, job);
-    });
-    crate::install_jobs::start_install_jobs(state.inner.clone(), input.inputs, emit)
+) -> AppResult<Vec<BackgroundTask>> {
+    crate::tasks::start_install_jobs(&state.inner, input.inputs)
 }
 
 #[tauri::command]
-pub fn list_install_jobs(state: State<'_, AppState>) -> Vec<InstallJob> {
-    state.inner.install_jobs.list()
+pub fn list_tasks(state: State<'_, AppState>) -> Vec<BackgroundTask> {
+    crate::tasks::list_tasks(&state.inner)
 }
 
 #[tauri::command]
-pub fn cancel_install_job(
-    app: AppHandle,
+pub fn cancel_task(state: State<'_, AppState>, input: TaskIdInput) -> AppResult<BackgroundTask> {
+    crate::tasks::cancel_task(&state.inner, &input.id)
+}
+
+#[tauri::command]
+pub fn clear_finished_tasks(state: State<'_, AppState>) -> Vec<BackgroundTask> {
+    crate::tasks::clear_finished_tasks(&state.inner)
+}
+
+#[tauri::command]
+pub fn retry_task(state: State<'_, AppState>, input: TaskIdInput) -> AppResult<BackgroundTask> {
+    crate::tasks::retry_task(&state.inner, &input.id)
+}
+
+#[tauri::command]
+pub fn start_agent_scan(state: State<'_, AppState>) -> AppResult<BackgroundTask> {
+    crate::tasks::start_agent_scan(&state.inner)
+}
+
+#[tauri::command]
+pub fn start_probe_scan(state: State<'_, AppState>) -> AppResult<BackgroundTask> {
+    crate::tasks::start_probe_scan(&state.inner)
+}
+
+#[tauri::command]
+pub fn start_app_update_download(
     state: State<'_, AppState>,
-    input: InstallJobIdInput,
-) -> AppResult<InstallJob> {
-    let emit: crate::install_jobs::JobEmitter = std::sync::Arc::new(move |job| {
-        use tauri::Emitter;
-        let _ = app.emit(crate::install_jobs::EVENT_INSTALL_JOB, job);
-    });
-    crate::install_jobs::cancel_install_job(&state.inner.install_jobs, &emit, &input.id)
+    input: AssetInput,
+) -> AppResult<BackgroundTask> {
+    crate::tasks::start_app_update_download(&state.inner, &input.asset_name)
 }
 
 #[tauri::command]
-pub fn clear_finished_install_jobs(state: State<'_, AppState>) -> Vec<InstallJob> {
-    crate::install_jobs::clear_finished_install_jobs(&state.inner.install_jobs)
+pub fn add_agent_target(
+    state: State<'_, AppState>,
+    input: AgentTargetInput,
+) -> AppResult<Bootstrap> {
+    let mut core = state.inner.core.lock();
+    let mut agents = core.agents.clone();
+    let added = crate::agents::add_agent_target(
+        &mut agents,
+        &input.path,
+        input.label.as_deref(),
+        input.id.as_deref(),
+    )?;
+    crate::agents::save_agents(&state.inner.data_dir, &agents)?;
+    let mut prefs = db::load_prefs(&core.db, &core.agents)?;
+    if !prefs.visible_agents.contains(&added.id) {
+        prefs.visible_agents.push(added.id.clone());
+    }
+    db::save_prefs(&core.db, &prefs, &agents)?;
+    core.agents = agents;
+    core.build_bootstrap(env!("CARGO_PKG_VERSION"), &state.inner.data_dir)
+}
+
+#[tauri::command]
+pub fn add_category(
+    state: State<'_, AppState>,
+    input: CategoryNameInput,
+) -> AppResult<Vec<CategoryCount>> {
+    let core = state.inner.core.lock();
+    db::add_category(&core.db, &input.name)
+}
+
+#[tauri::command]
+pub fn rename_category(
+    state: State<'_, AppState>,
+    input: CategoryRenameInput,
+) -> AppResult<Vec<CategoryCount>> {
+    let core = state.inner.core.lock();
+    db::rename_category(&core.db, &input.from, &input.to)
+}
+
+#[tauri::command]
+pub fn delete_category(
+    state: State<'_, AppState>,
+    input: CategoryNameInput,
+) -> AppResult<Vec<CategoryCount>> {
+    let core = state.inner.core.lock();
+    db::delete_category(&core.db, &input.name)
 }
 
 #[tauri::command]
@@ -545,15 +651,14 @@ pub async fn update_skill(
 }
 
 #[tauri::command]
-pub fn scan_skill_updates(app: AppHandle, state: State<'_, AppState>) -> AppResult<ScanStarted> {
-    let started = crate::updates::start_skill_update_scan(app, state.inner.clone())?;
-    if !started {
-        return Err(AppError::new(
+pub fn scan_skill_updates(state: State<'_, AppState>) -> AppResult<ScanStarted> {
+    match crate::tasks::start_skill_update_scan(&state.inner)? {
+        Some(_) => Ok(ScanStarted { started: true }),
+        None => Err(AppError::new(
             codes::SCAN_RUNNING,
             "已有技能更新检查正在进行",
-        ));
+        )),
     }
-    Ok(ScanStarted { started: true })
 }
 
 #[tauri::command]

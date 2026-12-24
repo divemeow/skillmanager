@@ -18,8 +18,8 @@ if (cargoVersion !== expectedVersion) {
 if (tauriVersion !== expectedVersion) {
   errors.push(`tauri.conf.json 版本 ${tauriVersion} != package.json ${expectedVersion}`);
 }
-if (!/^1\.3\.1$/.test(expectedVersion)) {
-  errors.push(`V1.3.1 发布版本号应为 1.3.1，当前为 ${expectedVersion}`);
+if (!/^1\.3\.2$/.test(expectedVersion)) {
+  errors.push(`V1.3.2 发布版本号应为 1.3.2，当前为 ${expectedVersion}`);
 }
 
 if (Array.isArray(tauriConf.bundle?.externalBin) && tauriConf.bundle.externalBin.length > 0) {

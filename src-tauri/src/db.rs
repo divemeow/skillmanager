@@ -337,6 +337,9 @@ pub fn load_prefs(conn: &Connection, agents: &[AgentDef]) -> AppResult<Prefs> {
     if let Ok(Some(last)) = meta_get(conn, "last_update_check_at") {
         prefs.last_update_check_at = Some(last);
     }
+    if let Ok(Some(last)) = meta_get(conn, "last_skill_scan_at") {
+        prefs.last_skill_scan_at = Some(last);
+    }
     Ok(sanitize_prefs(prefs, agents))
 }
 
@@ -367,9 +370,7 @@ pub fn sanitize_prefs(mut prefs: Prefs, agents: &[AgentDef]) -> Prefs {
     if !matches!(prefs.theme.as_str(), "light" | "dark" | "system") {
         prefs.theme = "system".to_string();
     }
-    if !matches!(prefs.auto_check_interval_days, 0 | 1 | 3 | 7 | 14 | 30) {
-        prefs.auto_check_interval_days = 3;
-    }
+    prefs.auto_check_interval_days = prefs.auto_check_interval_days.clamp(1, 365);
     prefs.update_repo = prefs.update_repo.trim().to_string();
     prefs
 }
@@ -378,13 +379,23 @@ pub fn save_prefs(conn: &Connection, prefs: &Prefs, agents: &[AgentDef]) -> AppR
     let mut clean = sanitize_prefs(prefs.clone(), agents);
     let mut stored = clean.clone();
     stored.last_update_check_at = None;
+    stored.last_skill_scan_at = None;
     meta_set(conn, "prefs", &serde_json::to_string(&stored)?)?;
     if let Some(last) = &clean.last_update_check_at {
         meta_set(conn, "last_update_check_at", last)?;
     }
+    if let Some(last) = &clean.last_skill_scan_at {
+        meta_set(conn, "last_skill_scan_at", last)?;
+    }
     // derive from DB to keep both sources consistent
     clean.last_update_check_at = meta_get(conn, "last_update_check_at")?;
+    clean.last_skill_scan_at = meta_get(conn, "last_skill_scan_at")?;
     Ok(clean)
+}
+
+/// Timestamp (local `YYYY-MM-DD HH:MM:SS`) recorded when a skill-update scan task finishes.
+pub fn set_last_skill_scan_at(conn: &Connection, value: &str) -> AppResult<()> {
+    meta_set(conn, "last_skill_scan_at", value)
 }
 
 pub fn is_empty(conn: &Connection) -> AppResult<bool> {
@@ -809,19 +820,177 @@ pub fn stats(conn: &Connection, agent_ids: &[String]) -> AppResult<Stats> {
     })
 }
 
+/// User-managed category list (defaults to the 13 built-in categories).
+pub fn managed_categories(conn: &Connection) -> AppResult<Vec<String>> {
+    if let Some(raw) = meta_get(conn, "categories")? {
+        if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
+            let mut unique: Vec<String> = Vec::new();
+            for name in list {
+                let name = name.trim().to_string();
+                if name.is_empty()
+                    || name.chars().count() > 40
+                    || name.chars().any(|c| c.is_control())
+                    || unique.contains(&name)
+                {
+                    continue;
+                }
+                unique.push(name);
+            }
+            if !unique.is_empty() {
+                return Ok(unique);
+            }
+        }
+    }
+    Ok(classify::CATEGORIES
+        .iter()
+        .map(|name| name.to_string())
+        .collect())
+}
+
+fn save_managed_categories(conn: &Connection, categories: &[String]) -> AppResult<()> {
+    meta_set(conn, "categories", &serde_json::to_string(categories)?)
+}
+
 pub fn category_counts(conn: &Connection) -> AppResult<Vec<CategoryCount>> {
-    let mut stmt = conn.prepare(
-        "SELECT category, COUNT(*) AS n FROM packs GROUP BY category ORDER BY n DESC, category COLLATE NOCASE",
+    let managed = managed_categories(conn)?;
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    {
+        let mut stmt = conn.prepare("SELECT category, COUNT(*) FROM packs GROUP BY category")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?.max(0) as usize,
+            ))
+        })?;
+        for row in rows {
+            let (name, count) = row?;
+            *counts.entry(name).or_insert(0) += count;
+        }
+    }
+    let mut out: Vec<CategoryCount> = Vec::new();
+    for name in &managed {
+        let count = counts.remove(name).unwrap_or(0);
+        out.push(CategoryCount {
+            name: name.clone(),
+            count,
+        });
+    }
+    let mut extras: Vec<CategoryCount> = counts
+        .into_iter()
+        .map(|(name, count)| CategoryCount { name, count })
+        .collect();
+    extras.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    out.extend(extras);
+    Ok(out)
+}
+
+fn validate_category_name(raw: &str) -> AppResult<String> {
+    let name = raw.trim();
+    if name.is_empty() || name.chars().count() > 40 {
+        return Err(AppError::invalid("分类名称需为 1–40 个字符"));
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Err(AppError::invalid("分类名称不能包含控制字符"));
+    }
+    Ok(name.to_string())
+}
+
+fn category_exists_on_packs(conn: &Connection, category: &str) -> AppResult<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM packs WHERE category = ?1",
+        params![category],
+        |row| row.get(0),
     )?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok(CategoryCount {
-                name: row.get(0)?,
-                count: row.get::<_, i64>(1)?.max(0) as usize,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+    Ok(count > 0)
+}
+
+fn pack_slugs_with_category(conn: &Connection, category: &str) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT slug FROM packs WHERE category = ?1")?;
+    let rows = stmt.query_map(params![category], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn add_category(conn: &Connection, raw_name: &str) -> AppResult<Vec<CategoryCount>> {
+    let name = validate_category_name(raw_name)?;
+    let mut managed = managed_categories(conn)?;
+    if managed.iter().any(|item| item == &name) {
+        return Err(AppError::invalid(format!("分类已存在：{name}")));
+    }
+    managed.push(name);
+    save_managed_categories(conn, &managed)?;
+    category_counts(conn)
+}
+
+pub fn rename_category(
+    conn: &Connection,
+    raw_from: &str,
+    raw_to: &str,
+) -> AppResult<Vec<CategoryCount>> {
+    let from = validate_category_name(raw_from)?;
+    let to = validate_category_name(raw_to)?;
+    if from == to {
+        return category_counts(conn);
+    }
+    let mut managed = managed_categories(conn)?;
+    let in_managed = managed.iter().any(|item| item == &from);
+    if !in_managed && !category_exists_on_packs(conn, &from)? {
+        return Err(AppError::not_found(format!("未找到分类：{from}")));
+    }
+    if managed.iter().any(|item| item == &to) {
+        return Err(AppError::invalid(format!("分类已存在：{to}")));
+    }
+    let affected = pack_slugs_with_category(conn, &from)?;
+    if in_managed {
+        for item in managed.iter_mut() {
+            if item == &from {
+                *item = to.clone();
+            }
+        }
+    } else {
+        managed.push(to.clone());
+    }
+    save_managed_categories(conn, &managed)?;
+    conn.execute(
+        "UPDATE packs SET category = ?1 WHERE category = ?2",
+        params![to, from],
+    )?;
+    for slug in &affected {
+        rebuild_fts_pack(conn, slug)?;
+    }
+    category_counts(conn)
+}
+
+pub fn delete_category(conn: &Connection, raw_name: &str) -> AppResult<Vec<CategoryCount>> {
+    let name = validate_category_name(raw_name)?;
+    let mut managed = managed_categories(conn)?;
+    let in_managed = managed.iter().any(|item| item == &name);
+    if !in_managed && !category_exists_on_packs(conn, &name)? {
+        return Err(AppError::not_found(format!("未找到分类：{name}")));
+    }
+    if in_managed && managed.len() <= 1 {
+        return Err(AppError::invalid("至少保留一个分类"));
+    }
+    if in_managed {
+        managed.retain(|item| item != &name);
+    }
+    let fallback = if managed.iter().any(|item| item == "效率方法") {
+        "效率方法".to_string()
+    } else {
+        managed
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "未分类".to_string())
+    };
+    save_managed_categories(conn, &managed)?;
+    let affected = pack_slugs_with_category(conn, &name)?;
+    conn.execute(
+        "UPDATE packs SET category = ?1, category_source = 'auto' WHERE category = ?2",
+        params![fallback, name],
+    )?;
+    for slug in &affected {
+        rebuild_fts_pack(conn, slug)?;
+    }
+    category_counts(conn)
 }
 
 fn pack_query_clause(trimmed: &str, use_fts: bool, params: &mut Vec<Value>) -> String {
@@ -886,7 +1055,7 @@ pub fn list_packs(
     let sql = format!(
         "SELECT p.slug, p.name, p.kind, p.category, p.summary, p.summary_source, p.skill_count,
                 p.version, p.license, p.risk_level, p.risk_score, p.suitable_agents, p.suitable_models,
-                COALESCE(u.status, '')
+                COALESCE(u.status, ''), p.repo, p.owner, p.repo_slug
          FROM packs p LEFT JOIN pack_updates u ON u.pack_slug = p.slug
          WHERE {where_sql}"
     );
@@ -916,11 +1085,14 @@ pub fn list_packs(
             update_available: update_status == "update_available",
             suitable_agents: parse_tag_list(&suitable_agents),
             suitable_models: parse_tag_list(&suitable_models),
+            repo: row.get(14)?,
+            owner: row.get(15)?,
+            repo_slug: row.get(16)?,
         })
     })?;
     let all_items = rows.collect::<Result<Vec<_>, _>>()?;
 
-    // Counts & category facets respect the search query but ignore filter/category tabs.
+    // Counts respect the search query but ignore filter/category tabs.
     let counts = FilterCounts {
         all: all_items.len(),
         enabled: all_items.iter().filter(|item| item.enabled).count(),
@@ -929,15 +1101,7 @@ pub fn list_packs(
             .filter(|item| item.risk_level != "none")
             .count(),
     };
-    let mut facet_counts: HashMap<String, usize> = HashMap::new();
-    for item in &all_items {
-        *facet_counts.entry(item.category.clone()).or_insert(0) += 1;
-    }
-    let mut categories: Vec<CategoryCount> = facet_counts
-        .into_iter()
-        .map(|(name, count)| CategoryCount { name, count })
-        .collect();
-    categories.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    let categories = category_counts(conn)?;
 
     let mut items: Vec<PackListItem> = all_items
         .into_iter()
@@ -2304,7 +2468,14 @@ mod tests {
         };
         let found = list_packs(&conn, &cat, &agents).unwrap();
         assert_eq!(found.total, 2);
-        assert_eq!(found.categories.len(), 2);
+        // Categories list is the managed 13-category list (including zero-count ones).
+        assert_eq!(found.categories.len(), 13);
+        let doc = found
+            .categories
+            .iter()
+            .find(|item| item.name == "文档办公")
+            .unwrap();
+        assert_eq!(doc.count, 2);
     }
 
     #[test]
@@ -2784,7 +2955,10 @@ mod tests {
         let defaults = load_prefs(&conn, &agents).unwrap();
         assert!(!defaults.auto_check_updates);
         assert!(!defaults.auto_update_download);
+        assert!(!defaults.keep_tray);
+        assert!(!defaults.autostart);
         assert_eq!(defaults.auto_check_interval_days, 3);
+        assert!(defaults.last_skill_scan_at.is_none());
         let prefs = Prefs {
             visible_agents: vec!["codex".into(), "ghost".into()],
             selected_agents: vec!["claude".into(), "codex".into()],
@@ -2794,15 +2968,112 @@ mod tests {
             auto_update_download: true,
             update_repo: " owner/repo ".into(),
             last_update_check_at: None,
+            last_skill_scan_at: Some("2026-12-23 10:00:00".into()),
+            keep_tray: true,
+            autostart: true,
         };
         let saved = save_prefs(&conn, &prefs, &agents).unwrap();
         assert_eq!(saved.visible_agents, vec!["codex"]);
         assert_eq!(saved.selected_agents, vec!["codex"]);
         assert_eq!(saved.theme, "system");
-        assert_eq!(saved.auto_check_interval_days, 3);
+        assert_eq!(saved.auto_check_interval_days, 99);
         assert_eq!(saved.update_repo, "owner/repo");
+        assert_eq!(
+            saved.last_skill_scan_at.as_deref(),
+            Some("2026-12-23 10:00:00")
+        );
+        assert!(saved.keep_tray);
+        assert!(saved.autostart);
         assert!(validate_update_repo("bad").is_err());
         assert!(validate_update_repo("owner/repo").is_ok());
         assert!(validate_update_repo("").is_ok());
+
+        let mut zero = prefs.clone();
+        zero.auto_check_interval_days = 0;
+        assert_eq!(
+            save_prefs(&conn, &zero, &agents)
+                .unwrap()
+                .auto_check_interval_days,
+            1
+        );
+        zero.auto_check_interval_days = 9999;
+        assert_eq!(
+            save_prefs(&conn, &zero, &agents)
+                .unwrap()
+                .auto_check_interval_days,
+            365
+        );
+    }
+
+    #[test]
+    fn category_management_add_rename_delete_updates_packs() {
+        let (_tmp, conn, _agents) = fixture();
+        let defaults = category_counts(&conn).unwrap();
+        assert_eq!(defaults.len(), 13);
+        assert!(defaults
+            .iter()
+            .any(|c| c.name == "效率方法" && c.count == 0));
+        assert!(defaults
+            .iter()
+            .any(|c| c.name == "文档办公" && c.count >= 1));
+
+        let after_add = add_category(&conn, " 我的分类 ").unwrap();
+        assert!(after_add
+            .iter()
+            .any(|c| c.name == "我的分类" && c.count == 0));
+        assert_eq!(
+            add_category(&conn, "我的分类").unwrap_err().code,
+            crate::error::codes::INVALID_ARGUMENT
+        );
+        assert_eq!(
+            add_category(&conn, "   ").unwrap_err().code,
+            crate::error::codes::INVALID_ARGUMENT
+        );
+
+        conn.execute(
+            "UPDATE packs SET category = '我的分类', category_source = 'manual' WHERE slug = 'docx'",
+            [],
+        )
+        .unwrap();
+        let after_rename = rename_category(&conn, "我的分类", "自用分类").unwrap();
+        assert!(after_rename
+            .iter()
+            .any(|c| c.name == "自用分类" && c.count == 1));
+        assert!(!after_rename.iter().any(|c| c.name == "我的分类"));
+        let cat: String = conn
+            .query_row("SELECT category FROM packs WHERE slug = 'docx'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(cat, "自用分类");
+        assert_eq!(
+            rename_category(&conn, "自用分类", "效率方法")
+                .unwrap_err()
+                .code,
+            crate::error::codes::INVALID_ARGUMENT
+        );
+
+        let after_delete = delete_category(&conn, "自用分类").unwrap();
+        assert!(!after_delete.iter().any(|c| c.name == "自用分类"));
+        let (cat, source): (String, String) = conn
+            .query_row(
+                "SELECT category, category_source FROM packs WHERE slug = 'docx'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cat, "效率方法");
+        assert_eq!(source, "auto");
+        assert_eq!(
+            delete_category(&conn, "不存在").unwrap_err().code,
+            crate::error::codes::NOT_FOUND
+        );
+
+        // The last remaining category cannot be deleted.
+        meta_set(&conn, "categories", r#"["唯一分类"]"#).unwrap();
+        assert_eq!(
+            delete_category(&conn, "唯一分类").unwrap_err().code,
+            crate::error::codes::INVALID_ARGUMENT
+        );
     }
 }

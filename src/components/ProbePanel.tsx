@@ -104,6 +104,17 @@ export default function ProbePanel() {
               <Radar className="size-4" aria-hidden="true" />
             </span>
             探查内置与已有技能（只读）
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-1 h-6 px-2 text-[11px]"
+              aria-label="扫描内置与已有技能"
+              loading={loading}
+              onClick={() => void loadProbes()}
+            >
+              {!loading && <RefreshCw className="size-3" aria-hidden="true" />}
+              扫描
+            </Button>
           </span>
         }
         description="只读查看各智能体内置（如 Codex 的 .system）、插件缓存与已有目录中的技能；不提供任何修改、删除或重命名入口。"
@@ -111,49 +122,25 @@ export default function ProbePanel() {
         <div className="grid h-[62vh] min-h-[380px] grid-cols-[330px_minmax(0,1fr)] overflow-hidden rounded-xl border border-border/80">
           <div className="flex min-h-0 flex-col border-r border-border/75 bg-sidebar/45">
             <div className="space-y-2 border-b border-border/70 p-2.5">
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                {(probes ?? []).map((probe) => {
-                  const active = probe.agentId === activeAgentId;
-                  return (
-                    <button
-                      key={probe.agentId}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => {
-                        setActiveAgentId(probe.agentId);
-                        setSelected(null);
-                        setDoc(null);
-                        setDocError(null);
-                      }}
-                      className={cn(
-                        "inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium outline-none transition focus-visible:ring-2 focus-visible:ring-ring/60",
-                        active
-                          ? "border-primary/50 bg-primary text-primary-foreground"
-                          : "border-border/80 bg-card text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      {probe.label}
-                      <span
-                        className={cn(
-                          "rounded-full px-1 font-tabular text-[10px]",
-                          active ? "bg-primary-foreground/15" : "bg-muted",
-                        )}
-                      >
-                        {probe.skills.length}
-                      </span>
-                    </button>
-                  );
-                })}
-                <Button
-                  variant="ghost"
-                  size="iconSm"
-                  aria-label="重新探查"
-                  className="ml-auto shrink-0"
-                  disabled={loading}
-                  onClick={() => void loadProbes()}
+              <div className="flex items-center gap-1.5">
+                <select
+                  aria-label="选择要查看的智能体目录"
+                  value={activeAgentId}
+                  disabled={!probes || probes.length === 0}
+                  onChange={(event) => {
+                    setActiveAgentId(event.target.value);
+                    setSelected(null);
+                    setDoc(null);
+                    setDocError(null);
+                  }}
+                  className="h-7 min-w-0 flex-1 rounded-lg border border-border bg-card px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/25 disabled:opacity-50"
                 >
-                  <RefreshCw className={cn("size-3.5", loading && "animate-spin")} aria-hidden="true" />
-                </Button>
+                  {(probes ?? []).map((probe) => (
+                    <option key={probe.agentId} value={probe.agentId}>
+                      {probe.label}（{probe.skills.length}）
+                    </option>
+                  ))}
+                </select>
               </div>
               <div className="relative">
                 <Search

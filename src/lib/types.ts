@@ -35,6 +35,9 @@ export interface Prefs {
   autoUpdateDownload: boolean;
   updateRepo: string;
   lastUpdateCheckAt?: string | null;
+  lastSkillScanAt?: string | null;
+  keepTray: boolean;
+  autostart: boolean;
 }
 
 export interface Stats {
@@ -136,6 +139,9 @@ export interface PackListItem {
   updateAvailable: boolean;
   suitableAgents: string[];
   suitableModels: string[];
+  repo: string;
+  owner: string;
+  repoSlug: string;
 }
 
 export interface PackListResponse {
@@ -422,8 +428,11 @@ export interface InstallResult {
   category: string;
 }
 
-export interface InstallJob {
+export interface BackgroundTask {
   id: string;
+  taskType: "install" | "skill_update_scan" | "app_update_download" | "agent_scan" | "probe_scan" | string;
+  lane: "network" | "local" | string;
+  title: string;
   source: string;
   kind: string;
   status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | string;
@@ -432,14 +441,24 @@ export interface InstallJob {
   message: string;
   error: AppError | null;
   result: InstallResult | null;
+  data: Record<string, unknown> | null;
   hint: string;
+  retryCount: number;
+  maxRetries: number;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
 }
 
-export interface InstallJobIdInput {
+export interface TaskIdInput {
   id: string;
+}
+
+export interface AgentCandidate {
+  id: string;
+  label: string;
+  path: string;
+  source: string;
 }
 
 export interface MetadataImportInput {

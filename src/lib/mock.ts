@@ -1,4 +1,5 @@
 import type {
+  AgentCandidate,
   AgentProbe,
   AppError,
   AppUpdateInfo,
@@ -14,8 +15,9 @@ import type {
   FindingCounts,
   InstallBatchResult,
   InstallFailure,
+  BackgroundTask,
+  CategoryCount,
   InstallInput,
-  InstallJob,
   InstallResult,
   ListQuery,
   MetadataImportFailure,
@@ -188,7 +190,7 @@ const SPECIALS: Array<{
     externalDeps: [
       extDep("pip", "python-docx", "ok", {
         why: "读写 .docx 文档与样式",
-        version: "1.3.1",
+        version: "1.3.2",
         command: "pip install python-docx",
         url: "https://pypi.org/project/python-docx/",
       }),
@@ -201,7 +203,7 @@ const SPECIALS: Array<{
     summary:
       "从大纲到成稿的演示文稿技能：支持布局模板、图表、讲稿备注与页码体系，可批量替换母版和配色。适合把研究结论快速整理成结构清晰的汇报幻灯片。",
     risk: "low",
-    version: "v1.3.1",
+    version: "v1.3.2",
     license: "MIT",
     repo: "anthropics/skills",
     skills: ["pptx", "pptx-layout", "pptx-notes"],
@@ -413,7 +415,7 @@ const SPECIALS: Array<{
     summary:
       "中文写作润色技能：去掉生硬的翻译腔与过度对仗，保留作者原意与信息密度。支持文章、脚本与产品文案三种语气模式，并给出修改理由。",
     risk: "none",
-    version: "v1.3.1",
+    version: "v1.3.2",
     license: "MIT",
     repo: "op7418/Humanizer-zh",
     skills: ["humanizer-zh"],
@@ -664,6 +666,9 @@ function buildMockState() {
     autoUpdateDownload: false,
     updateRepo: "",
     lastUpdateCheckAt: null,
+    lastSkillScanAt: null,
+    keepTray: false,
+    autostart: false,
   };
 
   return {
@@ -685,84 +690,226 @@ function buildMockState() {
       },
     } as Record<string, SkillUpdateInfo>,
     appUpdate: null as AppUpdateInfo | null,
-    installJobs: [] as InstallJob[],
+    tasks: [] as BackgroundTask[],
+    agentCandidates: [] as AgentCandidate[],
+    categories: [...CATEGORIES],
+    agents: AGENTS.map((a) => ({ ...a })),
   };
 }
 
 const MOCK_JOB_FAILURE_HINT =
   "可打开仓库页面查看 README 的手动安装说明，或把技能下载到本地后用「安装技能 → 本地文件夹 / ZIP」安装；SkillManager 只检测依赖，不会自动安装任何依赖。";
+const MOCK_CONFLICT_HINT =
+  "该名称的目录已存在。安装单个链接时可在「安装技能」对话框的「目录名称（可选）」里填写其它名称，或用 /tree/<分支>/<子目录> 链接只安装其中一个技能。";
+const MOCK_APP_DOWNLOAD_HINT =
+  "网络不可达或下载中断时会自动重试；仍失败时可在「设置 → 应用更新」稍后重新下载。";
+const MOCK_CANCELLED_HINT = "已清理未完成的临时文件，技能库未被修改。";
 
-type InstallJobListener = (job: InstallJob) => void;
-const installJobListeners = new Set<InstallJobListener>();
+type TaskListener = (task: BackgroundTask) => void;
+const taskListeners = new Set<TaskListener>();
 const mockInstallInputs = new Map<string, InstallInput>();
-let mockInstallJobSeq = 0;
-let mockInstallWorkerTimer: ReturnType<typeof setTimeout> | null = null;
+let mockTaskSeq = 0;
+let mockTaskWorkerTimer: ReturnType<typeof setTimeout> | null = null;
 
-export function mockSubscribeInstallJobEvents(listener: InstallJobListener): () => void {
-  installJobListeners.add(listener);
+export function mockSubscribeTaskEvents(listener: TaskListener): () => void {
+  taskListeners.add(listener);
   return () => {
-    installJobListeners.delete(listener);
+    taskListeners.delete(listener);
   };
 }
 
-function emitMockInstallJob(job: InstallJob) {
-  const snapshot: InstallJob = { ...job };
-  for (const listener of [...installJobListeners]) listener(snapshot);
+function emitMockTask(task: BackgroundTask) {
+  const snapshot: BackgroundTask = { ...task, data: task.data ? { ...task.data } : task.data };
+  for (const listener of [...taskListeners]) listener(snapshot);
 }
 
-function scheduleMockInstallWorker() {
-  if (mockInstallWorkerTimer) return;
-  mockInstallWorkerTimer = setTimeout(() => {
-    mockInstallWorkerTimer = null;
-    void runMockInstallQueue();
+function scheduleMockTaskWorker() {
+  if (mockTaskWorkerTimer) return;
+  mockTaskWorkerTimer = setTimeout(() => {
+    mockTaskWorkerTimer = null;
+    void runMockTaskQueue();
   }, 25);
 }
 
-async function runMockInstallQueue(): Promise<void> {
+function mockNewTask(
+  base: Pick<BackgroundTask, "taskType" | "title"> &
+    Partial<Pick<BackgroundTask, "lane" | "source" | "kind" | "maxRetries">>,
+): BackgroundTask {
+  return {
+    id: `task-${Date.now()}-${(mockTaskSeq += 1)}`,
+    taskType: base.taskType,
+    lane: base.lane ?? "network",
+    title: base.title,
+    source: base.source ?? "",
+    kind: base.kind ?? "",
+    status: "queued",
+    phase: "排队中",
+    progress: null,
+    message: "等待执行",
+    error: null,
+    result: null,
+    data: null,
+    hint: "",
+    retryCount: 0,
+    maxRetries: base.maxRetries ?? 0,
+    createdAt: nowString(),
+    startedAt: null,
+    finishedAt: null,
+  };
+}
+
+function mockCategoryCounts(s: ReturnType<typeof buildMockState>): CategoryCount[] {
+  const counts = new Map<string, number>();
+  for (const pack of s.packs) counts.set(pack.category, (counts.get(pack.category) ?? 0) + 1);
+  const out: CategoryCount[] = s.categories.map((name) => ({ name, count: counts.get(name) ?? 0 }));
+  const extras = [...counts.entries()]
+    .filter(([name]) => !s.categories.includes(name))
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([name, count]) => ({ name, count }));
+  return [...out, ...extras];
+}
+
+async function runMockTaskQueue(): Promise<void> {
   const s = getState();
   for (;;) {
-    const job = s.installJobs.find((item) => item.status === "queued");
-    if (!job) break;
-    job.status = "running";
-    job.startedAt = nowString();
-    job.phase = "解析仓库";
-    job.message = "正在解析 GitHub 链接并探测分支…";
-    emitMockInstallJob(job);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    if (job.status !== "running") continue;
-    job.phase = "下载仓库";
-    job.progress = 0.5;
-    job.message = "正在下载仓库 ZIP…";
-    emitMockInstallJob(job);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    if (job.status !== "running") continue;
-    job.progress = 1;
-    job.phase = "安装并扫描";
-    job.message = "正在写入 vault/_packs 并更新索引…";
-    emitMockInstallJob(job);
-    const input = mockInstallInputs.get(job.id) ?? { kind: job.kind, path: job.source };
-    try {
-      const result = await mockInvoke<InstallResult>("install_skill", { input });
-      job.status = "succeeded";
-      job.phase = "已完成";
-      job.message = `已安装${result.kind === "skill" ? "技能" : "技能包"} ${result.name}（vault/_packs/${result.slug}）`;
-      job.result = result;
-    } catch (error) {
-      const appError =
-        error && typeof error === "object" && "message" in error
-          ? (error as AppError)
-          : makeError("INTERNAL", String(error));
-      job.status = "failed";
-      job.phase = "失败";
-      job.progress = null;
-      job.message = appError.message;
-      job.error = appError;
-      job.hint = MOCK_JOB_FAILURE_HINT;
+    const task = s.tasks.find((item) => item.status === "queued");
+    if (!task) break;
+    task.status = "running";
+    task.startedAt = nowString();
+    emitMockTask(task);
+
+    if (task.taskType === "install") {
+      task.phase = "解析仓库";
+      task.message = "正在解析 GitHub 链接并探测分支…";
+      emitMockTask(task);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      if (task.status !== "running") continue;
+      task.phase = "下载仓库";
+      task.progress = 0.5;
+      task.message = "正在下载仓库 ZIP…";
+      emitMockTask(task);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      if (task.status !== "running") continue;
+      task.progress = 1;
+      task.phase = "安装并扫描";
+      task.message = "正在写入 vault/_packs 并更新索引…";
+      emitMockTask(task);
+      const input = mockInstallInputs.get(task.id) ?? { kind: task.kind, path: task.source };
+      try {
+        const result = await mockInvoke<InstallResult>("install_skill", { input });
+        task.status = "succeeded";
+        task.phase = "已完成";
+        task.message = `已安装${result.kind === "skill" ? "技能" : "技能包"} ${result.name}（vault/_packs/${result.slug}）`;
+        task.result = result;
+      } catch (error) {
+        const appError =
+          error && typeof error === "object" && "message" in error
+            ? (error as AppError)
+            : makeError("INTERNAL", String(error));
+        task.status = "failed";
+        task.phase = "失败";
+        task.progress = null;
+        task.message = appError.message;
+        task.error = appError;
+        task.hint = appError.code === "CONFLICT" ? MOCK_CONFLICT_HINT : MOCK_JOB_FAILURE_HINT;
+      }
+      task.finishedAt = nowString();
+      emitMockTask(task);
+      continue;
     }
-    job.finishedAt = nowString();
-    emitMockInstallJob(job);
+
+    if (task.taskType === "app_update_download") {
+      task.phase = "下载更新";
+      task.message = `正在下载 ${task.source}…`;
+      emitMockTask(task);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      if (task.status !== "running") continue;
+      const asset = s.appUpdate?.assets.find((item) => item.name === task.source);
+      if (!s.appUpdate || !asset) {
+        task.status = "failed";
+        task.phase = "失败";
+        task.message = "请先检查更新";
+        task.error = makeError("NOT_FOUND", "请先检查更新");
+        task.hint = MOCK_APP_DOWNLOAD_HINT;
+      } else {
+        s.appUpdate = {
+          ...s.appUpdate,
+          downloadedPath: `${s.dataDir}\\updates\\${asset.name}`,
+          message: `新版本 v${s.appUpdate.latestVersion} 安装包已下载`,
+        };
+        task.status = "succeeded";
+        task.phase = "已完成";
+        task.progress = 1;
+        task.message = `新版本 v${s.appUpdate.latestVersion} 安装包已下载`;
+        task.data = { downloadedPath: s.appUpdate.downloadedPath, latestVersion: s.appUpdate.latestVersion };
+      }
+      task.finishedAt = nowString();
+      emitMockTask(task);
+      continue;
+    }
+
+    if (task.taskType === "agent_scan") {
+      task.phase = "扫描目录";
+      task.message = "正在扫描用户目录下的智能体框架目录…";
+      emitMockTask(task);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (task.status !== "running") continue;
+      const candidates: AgentCandidate[] = [
+        { id: "gemini", label: "gemini", path: "C:\\Users\\demo\\.gemini\\skills", source: "known" },
+        { id: "cursor", label: "cursor", path: "C:\\Users\\demo\\.cursor\\skills", source: "discovered" },
+      ].filter((candidate) => !s.agents.some((agent) => agent.path.toLowerCase() === candidate.path.toLowerCase()));
+      task.data = { candidates };
+      task.status = "succeeded";
+      task.phase = "已完成";
+      task.progress = 1;
+      task.message = `扫描完成：发现 ${candidates.length} 个可添加的挂载目标，请在设置中选择需要添加的目录`;
+      task.finishedAt = nowString();
+      emitMockTask(task);
+      continue;
+    }
+
+    if (task.taskType === "probe_scan") {
+      task.phase = "只读探查";
+      task.message = "正在只读扫描各智能体目录中的已有技能…";
+      emitMockTask(task);
+      const probes = await mockInvoke<AgentProbe[]>("probe_agents", {});
+      if (task.status !== "running") continue;
+      const skillTotal = probes.reduce((total, probe) => total + probe.skills.length, 0);
+      task.data = { probes };
+      task.status = "succeeded";
+      task.phase = "已完成";
+      task.progress = 1;
+      task.message = `扫描完成：${probes.length} 个智能体目录 · ${skillTotal} 个技能`;
+      task.finishedAt = nowString();
+      emitMockTask(task);
+      continue;
+    }
+
+    if (task.taskType === "skill_update_scan") {
+      task.phase = "扫描更新";
+      task.message = "正在检查技能来源…";
+      emitMockTask(task);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (task.status !== "running") continue;
+      const started = await mockInvoke<{ mockComplete?: SkillUpdateCompleteEvent }>("scan_skill_updates", {});
+      const complete: SkillUpdateCompleteEvent =
+        started.mockComplete ?? { checked: 0, available: 0, failed: 0, availableSlugs: [] };
+      task.data = { ...complete, availableSlugs: [...complete.availableSlugs] };
+      task.status = "succeeded";
+      task.phase = "已完成";
+      task.progress = 1;
+      task.message = `检查 ${complete.checked} 个 · 可更新 ${complete.available} 个`;
+      task.finishedAt = nowString();
+      emitMockTask(task);
+      continue;
+    }
+
+    task.status = "succeeded";
+    task.phase = "已完成";
+    task.finishedAt = nowString();
+    emitMockTask(task);
   }
-  if (s.installJobs.some((item) => item.status === "queued")) scheduleMockInstallWorker();
+  if (s.tasks.some((item) => item.status === "queued")) scheduleMockTaskWorker();
 }
 
 let state: ReturnType<typeof buildMockState> | null = null;
@@ -1062,7 +1209,7 @@ function packFromRecord(p: MockPack, agentIds: string[]) {
     profileSource: p.profileSource,
     kindSource: p.kindSource,
   };
-  const agentStates: PackAgentState[] = AGENTS.map((a) => ({
+  const agentStates: PackAgentState[] = (state?.agents ?? AGENTS).map((a) => ({
     id: a.id,
     label: a.label,
     path: a.path,
@@ -1110,7 +1257,7 @@ function checkAppUpdateMock(): AppUpdateInfo {
   if (!repo) {
     info = {
       status: "not_configured",
-      currentVersion: "1.3.1",
+      currentVersion: "1.3.2",
       latestVersion: "",
       releaseUrl: "",
       notes: "",
@@ -1123,7 +1270,7 @@ function checkAppUpdateMock(): AppUpdateInfo {
   } else if (repo === "error/network") {
     info = {
       status: "error",
-      currentVersion: "1.3.1",
+      currentVersion: "1.3.2",
       latestVersion: "",
       releaseUrl: "",
       notes: "",
@@ -1134,42 +1281,42 @@ function checkAppUpdateMock(): AppUpdateInfo {
       downloadedPath: null,
     };
   } else if (repo === "demo/update" || repo === "demo/updates") {
-    const tag = "v1.3.2";
+    const tag = "v1.3.3";
     const notes = "## 更新内容\n- 示例：改进挂载与更新体验\n- 示例：修复若干问题";
     info = {
       status: "update_available",
-      currentVersion: "1.3.1",
-      latestVersion: "1.3.2",
+      currentVersion: "1.3.2",
+      latestVersion: "1.3.3",
       releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
       notes,
       publishedAt: "2026-12-20T08:00:00Z",
       assets: [
         {
-          name: "SkillManager_1.3.2_x64-setup.exe",
-          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.2_x64-setup.exe`,
+          name: "SkillManager_1.3.3_x64-setup.exe",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.3_x64-setup.exe`,
           size: 5242880,
         },
         {
-          name: "SkillManager_1.3.2_x64-portable.zip",
-          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.2_x64-portable.zip`,
+          name: "SkillManager_1.3.3_x64-portable.zip",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.3_x64-portable.zip`,
           size: 4194304,
         },
       ],
       checkedAt,
-      message: "发现新版本 v1.3.2（当前 v1.3.1）",
+      message: "发现新版本 v1.3.3（当前 v1.3.2）",
       downloadedPath: null,
     };
   } else {
     info = {
       status: "up_to_date",
-      currentVersion: "1.3.1",
-      latestVersion: "1.3.1",
+      currentVersion: "1.3.2",
+      latestVersion: "1.3.2",
       releaseUrl: `https://github.com/${repo}/releases/latest`,
       notes: "",
       publishedAt: "",
       assets: [],
       checkedAt,
-      message: "已是最新版本 v1.3.1",
+      message: "已是最新版本 v1.3.2",
       downloadedPath: null,
     };
   }
@@ -1184,7 +1331,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
     case "bootstrap": {
       const selected = s.prefs.selectedAgents;
       const boot: Bootstrap = {
-        version: "1.3.1",
+        version: "1.3.2",
         workspace: {
           configured: true,
           root: s.workspace,
@@ -1193,7 +1340,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
           error: null,
         },
         dataDir: s.dataDir,
-        agents: AGENTS.map((a) => ({
+        agents: s.agents.map((a) => ({
           id: a.id,
           label: a.label,
           path: a.path,
@@ -1207,12 +1354,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
           mountedSelected: s.packs.filter((p) => mountedOnAll(p, selected)).length,
           riskSkills: s.packs.filter((p) => p.riskLevel !== "none").length,
         },
-        categories: CATEGORIES.map((name) => ({
-          name,
-          count: s.packs.filter((p) => p.category === name).length,
-        }))
-          .filter((c) => c.count > 0)
-          .sort((a, b) => b.count - a.count),
+        categories: mockCategoryCounts(s),
         scan: {
           state: "done",
           mode: "incremental",
@@ -1248,6 +1390,9 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
           updateAvailable: s.packUpdates[p.slug]?.status === "update_available",
           suitableAgents: p.suitableAgents,
           suitableModels: p.suitableModels,
+          repo: p.repo,
+          owner: p.owner,
+          repoSlug: p.repoSlug,
         }))
         .sort((a, b) => a.name.localeCompare(b.name));
       const all = filterPacks({ ...input, filter: "all" });
@@ -1257,12 +1402,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
         items,
         total: items.length,
         counts: { all: all.length, enabled: enabled.length, risk: risk.length },
-        categories: CATEGORIES.map((name) => ({
-          name,
-          count: filterPacks({ ...input, category: name, filter: "all" }).length,
-        }))
-          .filter((c) => c.count > 0)
-          .sort((a, b) => b.count - a.count),
+        categories: mockCategoryCounts(s),
       };
       return response as T;
     }
@@ -1367,7 +1507,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
       const succeeded: ToggleResult[] = [];
       const failed: BatchResult["failed"] = [];
       for (const agentId of agentIds) {
-        if (!AGENTS.some((a) => a.id === agentId)) {
+        if (!(state?.agents ?? AGENTS).some((a) => a.id === agentId)) {
           failed.push({ packSlug: p.slug, agentId, error: makeError("INVALID_ARGUMENT", "未知的智能体目标") });
           continue;
         }
@@ -1579,21 +1719,24 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
     }
     case "update_prefs": {
       const input = (args?.input ?? {}) as Prefs;
-      const validIds = AGENTS.map((a) => a.id);
+      const validIds = s.agents.map((a) => a.id);
       let visible = Array.from(new Set((input.visibleAgents ?? []).filter((id) => validIds.includes(id))));
-      if (visible.length === 0) visible = AGENTS.filter((a) => a.exists).map((a) => a.id);
+      if (visible.length === 0) visible = s.agents.filter((a) => a.exists).map((a) => a.id);
       let selected = Array.from(new Set((input.selectedAgents ?? []).filter((id) => visible.includes(id))));
       if (selected.length === 0) selected = [visible[0]];
-      const allowedIntervals = [0, 1, 3, 7, 14, 30];
+      const rawInterval = Math.round(Number(input.autoCheckIntervalDays) || 3);
       const next: Prefs = {
         visibleAgents: visible,
         selectedAgents: selected,
         theme: ["light", "dark", "system"].includes(input.theme) ? input.theme : "system",
         autoCheckUpdates: Boolean(input.autoCheckUpdates),
-        autoCheckIntervalDays: allowedIntervals.includes(input.autoCheckIntervalDays) ? input.autoCheckIntervalDays : 3,
+        autoCheckIntervalDays: Math.min(365, Math.max(1, rawInterval)),
         autoUpdateDownload: Boolean(input.autoUpdateDownload),
         updateRepo: (input.updateRepo ?? "").trim(),
         lastUpdateCheckAt: s.prefs.lastUpdateCheckAt ?? null,
+        lastSkillScanAt: s.prefs.lastSkillScanAt ?? null,
+        keepTray: Boolean(input.keepTray),
+        autostart: Boolean(input.autostart),
       };
       if (next.updateRepo && !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(next.updateRepo)) {
         throw makeError("INVALID_ARGUMENT", "更新源仓库格式应为 owner/repo");
@@ -1706,54 +1849,189 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
       const input = (args?.input ?? {}) as { inputs?: InstallInput[] };
       const inputs = Array.isArray(input.inputs) ? input.inputs : [];
       if (inputs.length === 0) throw makeError("INVALID_ARGUMENT", "请提供至少一个安装来源");
-      const created: InstallJob[] = [];
+      const created: BackgroundTask[] = [];
       for (const item of inputs) {
-        const job: InstallJob = {
-          id: `install-${Date.now()}-${(mockInstallJobSeq += 1)}`,
+        const task = mockNewTask({
+          taskType: "install",
+          lane: "network",
+          title: "安装技能 / 技能包",
           source: item.path ?? "",
           kind: item.kind ?? "",
-          status: "queued",
-          phase: "排队中",
-          progress: null,
-          message: "等待开始",
-          error: null,
-          result: null,
-          hint: "",
-          createdAt: nowString(),
-          startedAt: null,
-          finishedAt: null,
-        };
-        mockInstallInputs.set(job.id, item);
-        s.installJobs.push(job);
-        created.push({ ...job });
-        emitMockInstallJob(job);
+          maxRetries: 2,
+        });
+        mockInstallInputs.set(task.id, item);
+        s.tasks.push(task);
+        created.push({ ...task });
+        emitMockTask(task);
       }
-      scheduleMockInstallWorker();
+      scheduleMockTaskWorker();
       return created as T;
     }
-    case "list_install_jobs": {
-      return s.installJobs.map((job) => ({ ...job })) as T;
-    }
-    case "cancel_install_job": {
+    case "list_tasks":
+      return s.tasks.map((task) => ({ ...task })) as T;
+    case "cancel_task": {
       const input = (args?.input ?? {}) as { id?: string };
-      const job = s.installJobs.find((item) => item.id === input.id);
-      if (!job) throw makeError("NOT_FOUND", `未找到安装任务：${input.id ?? ""}`);
-      if (job.status === "queued" || job.status === "running") {
-        job.status = "cancelled";
-        job.phase = "已取消";
-        job.progress = null;
-        job.message = "安装任务已取消";
-        job.hint = "已清理未完成的临时文件，技能库未被修改。";
-        job.finishedAt = nowString();
-        emitMockInstallJob(job);
+      const task = s.tasks.find((item) => item.id === input.id);
+      if (!task) throw makeError("NOT_FOUND", `未找到后台任务：${input.id ?? ""}`);
+      if (task.status === "queued") {
+        task.status = "cancelled";
+        task.phase = "已取消";
+        task.progress = null;
+        task.message = "任务在开始前已取消";
+        task.hint = MOCK_CANCELLED_HINT;
+        task.finishedAt = nowString();
+        emitMockTask(task);
+      } else if (task.status === "running") {
+        task.status = "cancelled";
+        task.phase = "已取消";
+        task.progress = null;
+        task.message = "任务已取消";
+        task.hint = MOCK_CANCELLED_HINT;
+        task.finishedAt = nowString();
+        emitMockTask(task);
       }
-      return { ...job } as T;
+      return { ...task } as T;
     }
-    case "clear_finished_install_jobs": {
-      s.installJobs = s.installJobs.filter(
-        (job) => !["succeeded", "failed", "cancelled"].includes(job.status),
+    case "clear_finished_tasks": {
+      s.tasks = s.tasks.filter((task) => !["succeeded", "failed", "cancelled"].includes(task.status));
+      return s.tasks.map((task) => ({ ...task })) as T;
+    }
+    case "retry_task": {
+      const input = (args?.input ?? {}) as { id?: string };
+      const task = s.tasks.find((item) => item.id === input.id);
+      if (!task) throw makeError("NOT_FOUND", `未找到后台任务：${input.id ?? ""}`);
+      if (task.status !== "failed" && task.status !== "cancelled") {
+        throw makeError("INVALID_ARGUMENT", "只有失败或已取消的任务可以重试");
+      }
+      task.status = "queued";
+      task.phase = "等待重试";
+      task.progress = null;
+      task.message = "已重新加入后台任务队列";
+      task.error = null;
+      task.hint = "";
+      task.result = null;
+      task.data = null;
+      task.retryCount = 0;
+      task.startedAt = null;
+      task.finishedAt = null;
+      emitMockTask(task);
+      scheduleMockTaskWorker();
+      return { ...task } as T;
+    }
+    case "start_agent_scan": {
+      const task = mockNewTask({ taskType: "agent_scan", lane: "local", title: "扫描挂载目标目录" });
+      s.tasks.push(task);
+      emitMockTask(task);
+      scheduleMockTaskWorker();
+      return { ...task } as T;
+    }
+    case "start_probe_scan": {
+      const task = mockNewTask({ taskType: "probe_scan", lane: "local", title: "扫描内置与已有技能" });
+      s.tasks.push(task);
+      emitMockTask(task);
+      scheduleMockTaskWorker();
+      return { ...task } as T;
+    }
+    case "start_app_update_download": {
+      const input = (args?.input ?? {}) as { assetName?: string };
+      const assetName = (input.assetName ?? "").trim();
+      if (!assetName) throw makeError("INVALID_ARGUMENT", "更新资产名不能为空");
+      const existing = s.tasks.find(
+        (task) =>
+          task.taskType === "app_update_download" &&
+          task.source === assetName &&
+          (task.status === "queued" || task.status === "running"),
       );
-      return s.installJobs.map((job) => ({ ...job })) as T;
+      if (existing) return { ...existing } as T;
+      const task = mockNewTask({
+        taskType: "app_update_download",
+        lane: "network",
+        title: "下载应用更新",
+        source: assetName,
+        kind: "app_update",
+        maxRetries: 2,
+      });
+      s.tasks.push(task);
+      emitMockTask(task);
+      scheduleMockTaskWorker();
+      return { ...task } as T;
+    }
+    case "add_agent_target": {
+      const input = (args?.input ?? {}) as { path?: string; label?: string | null; id?: string | null };
+      const raw = (input.path ?? "").trim();
+      if (!raw) throw makeError("INVALID_ARGUMENT", "请选择要添加的挂载目标目录");
+      if (!/^[A-Za-z]:[\\/]|^\\\\/.test(raw)) {
+        throw makeError("INVALID_ARGUMENT", "挂载目标目录必须是绝对路径");
+      }
+      if (s.agents.some((agent) => agent.path.toLowerCase() === raw.toLowerCase())) {
+        throw makeError("INVALID_ARGUMENT", "该目录已经是挂载目标");
+      }
+      const label = (input.label ?? "").trim() || raw.split(/[\\/]/).filter(Boolean).pop() || "自定义目标";
+      let id = (input.id ?? "").trim();
+      if (id) {
+        if (s.agents.some((agent) => agent.id === id)) {
+          throw makeError("INVALID_ARGUMENT", `目标 id 已存在：${id}`);
+        }
+      } else {
+        const base = label.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "custom";
+        id = base;
+        let suffix = 2;
+        while (s.agents.some((agent) => agent.id === id)) id = `${base}-${suffix++}`;
+      }
+      s.agents.push({ id, label: label.slice(0, 40), path: raw, exists: true });
+      if (!s.prefs.visibleAgents.includes(id)) {
+        s.prefs = { ...s.prefs, visibleAgents: [...s.prefs.visibleAgents, id] };
+      }
+      return (await mockInvoke<Bootstrap>("bootstrap", {})) as T;
+    }
+    case "add_category": {
+      const input = (args?.input ?? {}) as { name?: string };
+      const name = (input.name ?? "").trim();
+      if (!name || name.length > 40) throw makeError("INVALID_ARGUMENT", "分类名称需为 1–40 个字符");
+      if (s.categories.includes(name)) throw makeError("INVALID_ARGUMENT", `分类已存在：${name}`);
+      s.categories.push(name);
+      return mockCategoryCounts(s) as T;
+    }
+    case "rename_category": {
+      const input = (args?.input ?? {}) as { from?: string; to?: string };
+      const from = (input.from ?? "").trim();
+      const to = (input.to ?? "").trim();
+      if (!from || !to || to.length > 40) throw makeError("INVALID_ARGUMENT", "分类名称需为 1–40 个字符");
+      if (from === to) return mockCategoryCounts(s) as T;
+      const inManaged = s.categories.includes(from);
+      if (!inManaged && !s.packs.some((pack) => pack.category === from)) {
+        throw makeError("NOT_FOUND", `未找到分类：${from}`);
+      }
+      if (s.categories.includes(to)) throw makeError("INVALID_ARGUMENT", `分类已存在：${to}`);
+      if (inManaged) {
+        s.categories = s.categories.map((name) => (name === from ? to : name));
+      } else {
+        s.categories.push(to);
+      }
+      for (const pack of s.packs) {
+        if (pack.category === from) pack.category = to;
+      }
+      return mockCategoryCounts(s) as T;
+    }
+    case "delete_category": {
+      const input = (args?.input ?? {}) as { name?: string };
+      const name = (input.name ?? "").trim();
+      const inManaged = s.categories.includes(name);
+      if (!inManaged && !s.packs.some((pack) => pack.category === name)) {
+        throw makeError("NOT_FOUND", `未找到分类：${name}`);
+      }
+      if (inManaged && s.categories.length <= 1) {
+        throw makeError("INVALID_ARGUMENT", "至少保留一个分类");
+      }
+      s.categories = s.categories.filter((item) => item !== name);
+      const fallback = s.categories.includes("效率方法") ? "效率方法" : s.categories[0] ?? "未分类";
+      for (const pack of s.packs) {
+        if (pack.category === name) {
+          pack.category = fallback;
+          pack.categorySource = "auto";
+        }
+      }
+      return mockCategoryCounts(s) as T;
     }
     case "probe_source_metadata": {
       const input = (args?.input ?? {}) as { url: string; branch?: string | null; subpath?: string | null };

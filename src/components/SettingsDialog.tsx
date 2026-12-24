@@ -11,6 +11,9 @@ import {
   Monitor,
   Moon,
   Palette,
+  Pencil,
+  Plus,
+  Power,
   RefreshCw,
   Settings2,
   Sun,
@@ -32,15 +35,6 @@ import {
   Switch,
   Spinner,
 } from "./ui/primitives";
-
-const INTERVALS: Array<{ value: number; label: string }> = [
-  { value: 0, label: "每次启动" },
-  { value: 1, label: "每 1 天" },
-  { value: 3, label: "每 3 天" },
-  { value: 7, label: "每 7 天" },
-  { value: 14, label: "每 14 天" },
-  { value: 30, label: "每 30 天" },
-];
 
 const THEME_OPTIONS = [
   { value: "system", label: "跟随系统", icon: Monitor },
@@ -95,16 +89,32 @@ function AppUpdateSection() {
   const requestConfirm = useAppStore((s) => s.requestConfirm);
   const addToast = useAppStore((s) => s.addToast);
 
+  const tasks = useAppStore((s) => s.tasks);
+
   const [repoDraft, setRepoDraft] = useState("");
+  const [intervalDraft, setIntervalDraft] = useState("");
   useEffect(() => {
     setRepoDraft(prefs?.updateRepo ?? "");
   }, [prefs?.updateRepo]);
+  useEffect(() => {
+    setIntervalDraft(String(prefs?.autoCheckIntervalDays ?? 3));
+  }, [prefs?.autoCheckIntervalDays]);
 
   if (!prefs) return null;
   const prefsBusy = Boolean(pending[pendingKey("prefs")]);
   const checkBusy = Boolean(pending[pendingKey("appUpdate")]);
   const downloadBusy = Boolean(pending[pendingKey("appDownload")]);
   const installBusy = Boolean(pending[pendingKey("appInstall")]);
+  const commitInterval = () => {
+    const parsed = Math.round(Number(intervalDraft));
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 365) {
+      setIntervalDraft(String(prefs.autoCheckIntervalDays));
+      return;
+    }
+    if (parsed !== prefs.autoCheckIntervalDays) {
+      void updatePrefs({ autoCheckIntervalDays: parsed });
+    }
+  };
   const info: AppUpdateInfo | null = appUpdate;
   const status = info ? APP_STATUS[info.status] : null;
   const downloadedExe = Boolean(info?.downloadedPath && info.downloadedPath.toLowerCase().endsWith(".exe"));
@@ -135,7 +145,7 @@ function AppUpdateSection() {
     <Section
       icon={ArrowUpCircle}
       title="应用更新"
-      hint="自动检查和自动下载默认关闭。开启后只会在界面就绪空闲 5 秒后检查，绝不阻塞启动；网络不可达或限流时静默记录，不打断使用。"
+      hint="自动扫描更新与自动下载默认关闭。开启后不会在启动时立即联网，而是在界面空闲 5 秒后加入统一后台任务队列；网络类任务低并发执行并自动重试。"
     >
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-2 rounded-xl bg-muted/40 px-3 py-2.5 text-[12px]">
@@ -181,30 +191,41 @@ function AppUpdateSection() {
             <Switch
               checked={prefs.autoCheckUpdates}
               onCheckedChange={(checked) => void updatePrefs({ autoCheckUpdates: checked })}
-              aria-label="启动后空闲时自动检查更新"
+              aria-label="自动扫描更新"
             />
             <span className="min-w-0 flex-1">
-              启动后空闲时自动检查更新
-              <span className="block text-[11px] text-muted-foreground">默认关闭；仅在 UI 就绪 5 秒后触发</span>
+              自动扫描更新
+              <span className="block text-[11px] text-muted-foreground">
+                默认关闭；软件启动时不立即扫描，界面空闲约 5 秒后把「扫描技能更新」加入后台任务队列（同时按间隔检查应用更新）
+              </span>
             </span>
           </label>
-          <div className="flex items-center gap-3 pl-[52px] text-[12px]">
+          <div className="flex flex-wrap items-center gap-2 pl-[52px] text-[12px]">
             <label htmlFor="update-interval" className="text-muted-foreground">
-              检查间隔
+              扫描间隔
             </label>
-            <select
+            <Input
               id="update-interval"
-              value={prefs.autoCheckIntervalDays}
+              type="number"
+              min={1}
+              max={365}
+              value={intervalDraft}
               disabled={!prefs.autoCheckUpdates || prefsBusy}
-              onChange={(event) => void updatePrefs({ autoCheckIntervalDays: Number(event.target.value) })}
-              className="h-7 rounded-lg border border-border bg-card px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/25 disabled:opacity-50"
-            >
-              {INTERVALS.map((item) => (
-                <option key={item.value} value={item.value}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
+              onChange={(event) => setIntervalDraft(event.target.value)}
+              onBlur={commitInterval}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitInterval();
+                }
+              }}
+              aria-label="扫描间隔天数"
+              className="h-7 w-20 font-tabular text-xs"
+            />
+            <span className="text-muted-foreground">天（1–365，可手动填写）</span>
+            <span className="text-[11px] text-muted-foreground">
+              距上次扫描超过该天数后再次自动执行
+            </span>
           </div>
           <label className="flex items-center gap-3 text-[12.5px]">
             <Switch
@@ -214,7 +235,7 @@ function AppUpdateSection() {
             />
             <span className="min-w-0 flex-1">
               发现新版本后自动下载安装包
-              <span className="block text-[11px] text-muted-foreground">默认关闭；下载后仍会先询问再退出安装</span>
+              <span className="block text-[11px] text-muted-foreground">默认关闭；下载通过后台任务通道执行，完成后仍会先询问再退出安装</span>
             </span>
           </label>
         </div>
@@ -279,8 +300,24 @@ function AppUpdateSection() {
                       variant="outline"
                       size="sm"
                       className="h-6 px-2 text-[11px]"
-                      disabled={downloadBusy}
-                      loading={downloadBusy && pending[pendingKey("appDownload")]}
+                      disabled={
+                        downloadBusy ||
+                        tasks.some(
+                          (task) =>
+                            task.taskType === "app_update_download" &&
+                            task.source === asset.name &&
+                            (task.status === "queued" || task.status === "running"),
+                        )
+                      }
+                      loading={
+                        (downloadBusy && pending[pendingKey("appDownload")]) ||
+                        tasks.some(
+                          (task) =>
+                            task.taskType === "app_update_download" &&
+                            task.source === asset.name &&
+                            (task.status === "queued" || task.status === "running"),
+                        )
+                      }
                       onClick={() => void downloadAppUpdate(asset.name)}
                     >
                       <Download className="size-3" aria-hidden="true" />
@@ -323,13 +360,24 @@ export default function SettingsDialog() {
   const pending = useAppStore((s) => s.pending);
   const skillScan = useAppStore((s) => s.skillScan);
   const version = useAppStore((s) => s.version);
+  const categories = useAppStore((s) => s.categories);
+  const agentCandidates = useAppStore((s) => s.agentCandidates);
   const closeSettings = useAppStore((s) => s.closeSettings);
   const updatePrefs = useAppStore((s) => s.updatePrefs);
   const setWorkspace = useAppStore((s) => s.setWorkspace);
   const clearAgent = useAppStore((s) => s.clearAgent);
   const scanSkillUpdates = useAppStore((s) => s.scanSkillUpdates);
+  const startAgentScan = useAppStore((s) => s.startAgentScan);
+  const addAgentTarget = useAppStore((s) => s.addAgentTarget);
+  const addCategory = useAppStore((s) => s.addCategory);
+  const renameCategory = useAppStore((s) => s.renameCategory);
+  const deleteCategory = useAppStore((s) => s.deleteCategory);
   const requestConfirm = useAppStore((s) => s.requestConfirm);
   const addToast = useAppStore((s) => s.addToast);
+
+  const [newCategory, setNewCategory] = useState("");
+  const [editingCategory, setEditingCategory] = useState<string | null>(null);
+  const [editingCategoryName, setEditingCategoryName] = useState("");
 
   if (!open_ || !prefs) return null;
 
@@ -339,6 +387,61 @@ export default function SettingsDialog() {
   const workspaceBusy = Boolean(pending[pendingKey("workspace")]);
   const reclassifyBusy = Boolean(pending[pendingKey("reclassify")]);
   const scanBusy = skillScan.running || Boolean(pending[pendingKey("skillScan")]);
+  const agentScanBusy = Boolean(pending[pendingKey("agentScan")]);
+  const addAgentBusy = Boolean(pending[pendingKey("addAgent")]);
+
+  const pickAgentDir = async () => {
+    if (!isTauriRuntime()) {
+      addToast("info", "浏览器预览模式下不能添加本地挂载目标", "请在桌面应用中使用。");
+      return;
+    }
+    try {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "选择要添加的挂载目标目录",
+      });
+      if (typeof picked === "string" && picked) {
+        await addAgentTarget(picked);
+      }
+    } catch {
+      // Cancelled.
+    }
+  };
+
+  const submitNewCategory = async () => {
+    const name = newCategory.trim();
+    if (!name) return;
+    const ok = await addCategory(name);
+    if (ok) setNewCategory("");
+  };
+
+  const submitRenameCategory = async (from: string) => {
+    const to = editingCategoryName.trim();
+    if (!to || to === from) {
+      setEditingCategory(null);
+      return;
+    }
+    const ok = await renameCategory(from, to);
+    if (ok) setEditingCategory(null);
+  };
+
+  const askDeleteCategory = (name: string, count: number) => {
+    const remaining = categories.filter((item) => item.name !== name).map((item) => item.name);
+    const fallback = remaining.includes("效率方法") ? "效率方法" : remaining[0] ?? "未分类";
+    requestConfirm({
+      title: `删除分类「${name}」？`,
+      description:
+        count > 0
+          ? `该分类下有 ${count} 个技能，删除后这些技能会移到「${fallback}」并标记为自动分类。技能本身不会被删除。`
+          : "该分类下没有技能，删除后只会从左侧「全部分类」中移除。",
+      confirmLabel: "删除分类",
+      destructive: true,
+      onConfirm: async () => {
+        await deleteCategory(name);
+      },
+    });
+  };
 
   const applyVisibility = async (nextVisible: string[]) => {
     if (nextVisible.length === 0) {
@@ -431,6 +534,20 @@ export default function SettingsDialog() {
             hint="控制在顶栏显示哪些智能体目标；未安装的目标可以隐藏。挂载详情页始终列出全部目标。"
           >
             <div className="mb-2 flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" className="h-7" onClick={() => void pickAgentDir()}>
+                <FolderOpen className="size-3.5" aria-hidden="true" />
+                手动添加目录…
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7"
+                loading={agentScanBusy}
+                onClick={() => void startAgentScan()}
+              >
+                {!agentScanBusy && <RefreshCw className="size-3.5" aria-hidden="true" />}
+                自动扫描
+              </Button>
               <Button variant="outline" size="sm" className="h-7" onClick={showExistingOnly}>
                 仅显示已存在目录的目标
               </Button>
@@ -438,6 +555,47 @@ export default function SettingsDialog() {
                 顶栏当前显示 {visible.length} / {agents.length} 个 · 已选 {selected.length} 个
               </span>
             </div>
+            {agentCandidates.length > 0 && (
+              <div className="mb-2 space-y-1.5 rounded-xl border border-dashed border-primary/35 bg-accent/20 p-2.5">
+                <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted-foreground">
+                  <span>
+                    扫描发现 {agentCandidates.length} 个可添加的挂载目标：请选择需要添加的目录（不会自动修改挂载目标）
+                  </span>
+                  <button
+                    type="button"
+                    className="ml-auto text-primary underline-offset-2 hover:underline"
+                    onClick={() => useAppStore.setState({ agentCandidates: [] })}
+                  >
+                    忽略全部
+                  </button>
+                </div>
+                {agentCandidates.map((candidate) => (
+                  <div
+                    key={candidate.path}
+                    className="flex items-center gap-2 rounded-lg border border-border/70 bg-card/75 px-2.5 py-1.5"
+                  >
+                    <span className="shrink-0 text-[12px] font-medium">{candidate.label}</span>
+                    <Badge tone="outline">{candidate.source === "known" ? "已知框架" : "自动发现"}</Badge>
+                    <span
+                      className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-muted-foreground"
+                      title={candidate.path}
+                    >
+                      {candidate.path}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-6 shrink-0 px-2 text-[11px]"
+                      loading={addAgentBusy}
+                      onClick={() => void addAgentTarget(candidate.path, candidate.label)}
+                    >
+                      <Plus className="size-3" aria-hidden="true" />
+                      添加
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="space-y-1.5">
               {agents.map((agent) => {
                 const shown = visible.includes(agent.id);
@@ -550,24 +708,121 @@ export default function SettingsDialog() {
 
           <Section
             icon={Tag}
-            title="分类维护"
-            hint="13 类分类体系：文档办公、科研学术、软件开发、前端设计、图表可视化、视频媒体、浏览器自动化、搜索调研、写作内容、营销增长、云与安全、效率方法、综合合集。"
+            title="分类管理"
+            hint="管理左侧「全部分类」中的分类：可新增、重命名或删除；重命名/删除会同步调整使用该分类的技能，变更后主界面立即更新。"
           >
-            <div className="flex flex-wrap items-center gap-2">
-              <Button variant="outline" size="sm" loading={reclassifyBusy} onClick={askReclassify}>
-                <RefreshCw className="size-3.5" aria-hidden="true" />
-                按新规则重新分类全部技能
-              </Button>
-              <span className="text-[11px] text-muted-foreground">
-                会覆盖自动分类；单个技能可在「编辑资料」中手动指定分类。
-              </span>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  value={newCategory}
+                  onChange={(event) => setNewCategory(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void submitNewCategory();
+                    }
+                  }}
+                  placeholder="输入新分类名称后添加，例如 数据分析"
+                  aria-label="新分类名称"
+                  maxLength={40}
+                  className="h-8 max-w-[280px] text-xs"
+                />
+                <Button size="sm" className="h-8" disabled={!newCategory.trim()} onClick={() => void submitNewCategory()}>
+                  <Plus className="size-3.5" aria-hidden="true" />
+                  新增分类
+                </Button>
+                <Button variant="outline" size="sm" className="h-8" loading={reclassifyBusy} onClick={askReclassify}>
+                  <RefreshCw className="size-3.5" aria-hidden="true" />
+                  按新规则重新分类全部技能
+                </Button>
+              </div>
+              <div className="space-y-1.5">
+                {categories.map((item) => {
+                  const editing = editingCategory === item.name;
+                  return (
+                    <div
+                      key={item.name}
+                      className="flex items-center gap-2 rounded-xl border border-border/75 bg-background/35 px-3 py-1.5"
+                    >
+                      {editing ? (
+                        <>
+                          <Input
+                            value={editingCategoryName}
+                            onChange={(event) => setEditingCategoryName(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                void submitRenameCategory(item.name);
+                              } else if (event.key === "Escape") {
+                                setEditingCategory(null);
+                              }
+                            }}
+                            aria-label={`重命名分类 ${item.name}`}
+                            maxLength={40}
+                            className="h-7 max-w-[240px] text-xs"
+                            autoFocus
+                          />
+                          <Button
+                            size="sm"
+                            className="h-6 px-2 text-[11px]"
+                            disabled={!editingCategoryName.trim()}
+                            onClick={() => void submitRenameCategory(item.name)}
+                          >
+                            保存
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-6 px-2 text-[11px]"
+                            onClick={() => setEditingCategory(null)}
+                          >
+                            取消
+                          </Button>
+                        </>
+                      ) : (
+                        <>
+                          <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">{item.name}</span>
+                          <span className="shrink-0 font-tabular text-[11px] text-muted-foreground">
+                            {formatNumber(item.count)} 个技能
+                          </span>
+                          <Button
+                            variant="ghost"
+                            size="iconSm"
+                            aria-label={`重命名分类 ${item.name}`}
+                            className="text-muted-foreground hover:text-foreground"
+                            onClick={() => {
+                              setEditingCategory(item.name);
+                              setEditingCategoryName(item.name);
+                            }}
+                          >
+                            <Pencil className="size-3.5" aria-hidden="true" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="iconSm"
+                            aria-label={`删除分类 ${item.name}`}
+                            disabled={categories.length <= 1}
+                            className="text-muted-foreground hover:text-destructive"
+                            onClick={() => askDeleteCategory(item.name, item.count)}
+                          >
+                            <Trash2 className="size-3.5" aria-hidden="true" />
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="text-[11px] text-muted-foreground">
+                删除分类时其下技能会移到「效率方法」（不存在时移到第一个分类）并记为自动分类；单个技能的准确分类可在「编辑资料」中指定。
+              </div>
             </div>
           </Section>
 
           <Section
             icon={GitBranch}
             title="技能更新"
-            hint="默认不联网。仅在你点击下方按钮时，后台按官方来源仓库（GitHub 提交订阅）逐个探测；网络失败逐项记录，不中断其它技能。"
+            hint="默认不联网。手动扫描或开启「自动扫描更新」后，将作为统一后台任务按官方来源仓库逐个探测（网络通道串行执行）；网络失败逐项记录并自动重试，不中断其它技能。"
           >
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -581,6 +836,9 @@ export default function SettingsDialog() {
                     {skillScan.last.failed > 0 ? ` · 失败 ${skillScan.last.failed} 个` : ""}
                   </span>
                 )}
+                <span className="text-[11px] text-muted-foreground">
+                  {prefs.lastSkillScanAt ? `上次自动/手动扫描：${prefs.lastSkillScanAt}` : "尚未扫描过"}
+                </span>
               </div>
               {(skillScan.running || skillScan.total > 0) && (
                 <div className="rounded-xl border border-border/75 bg-background/35 p-3">
@@ -617,6 +875,41 @@ export default function SettingsDialog() {
                   )}
                 </div>
               )}
+            </div>
+          </Section>
+
+          <Section
+            icon={Power}
+            title="系统集成"
+            hint="托盘留存与开机自启默认关闭；更改会立即生效并保存到设置。"
+          >
+            <div className="space-y-2.5 rounded-xl border border-border/75 bg-background/35 p-3">
+              <label className="flex items-center gap-3 text-[12.5px]">
+                <Switch
+                  checked={prefs.keepTray}
+                  onCheckedChange={(checked) => void updatePrefs({ keepTray: checked })}
+                  aria-label="关闭后保留系统托盘图标"
+                />
+                <span className="min-w-0 flex-1">
+                  关闭后保留系统托盘图标
+                  <span className="block text-[11px] text-muted-foreground">
+                    默认关闭；开启后点击窗口关闭按钮将隐藏到系统托盘，单击托盘图标显示主界面，右键菜单可退出应用
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-center gap-3 text-[12.5px]">
+                <Switch
+                  checked={prefs.autostart}
+                  onCheckedChange={(checked) => void updatePrefs({ autostart: checked })}
+                  aria-label="开机自启"
+                />
+                <span className="min-w-0 flex-1">
+                  开机自启
+                  <span className="block text-[11px] text-muted-foreground">
+                    默认关闭；开启后随系统启动时仅保留托盘图标，不直接打开主界面
+                  </span>
+                </span>
+              </label>
             </div>
           </Section>
 

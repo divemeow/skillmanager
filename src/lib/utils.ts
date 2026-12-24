@@ -24,6 +24,15 @@ export function formatNumber(value: number): string {
   return new Intl.NumberFormat("zh-CN").format(value);
 }
 
+export function packRepoLabel(pack: { owner?: string; repoSlug?: string; repo?: string }): string {
+  if (pack.owner && pack.repoSlug) return `${pack.owner}/${pack.repoSlug}`;
+  return (pack.repo ?? "")
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
+}
+
 export function packKindLabel(kind: string): string {
   if (kind === "bundle") return "技能包";
   if (kind === "companion") return "组合技能";

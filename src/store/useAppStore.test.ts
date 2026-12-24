@@ -312,7 +312,7 @@ describe("app store golden paths (mock backend)", () => {
     expect(store.getState().toasts.at(-1)?.kind).toBe("info");
   });
 
-  it("runs GitHub installs as background jobs with progress, cancel, failure guidance and clearing", async () => {
+  it("runs GitHub installs as background tasks with progress, cancel, failure guidance, retry and clearing", async () => {
     const store = await freshStore();
     await store.getState().init();
     const waitFor = async (predicate: () => boolean, timeout = 4000) => {
@@ -321,7 +321,7 @@ describe("app store golden paths (mock backend)", () => {
         if (predicate()) return;
         await new Promise((resolve) => setTimeout(resolve, 15));
       }
-      throw new Error("等待后台安装任务超时");
+      throw new Error("等待后台任务超时");
     };
 
     const started = await store.getState().startInstallJobs([
@@ -330,30 +330,31 @@ describe("app store golden paths (mock backend)", () => {
       { kind: "github", path: "https://example.com/not-github" },
     ]);
     expect(started).toBe(true);
-    expect(store.getState().jobsOpen).toBe(true);
-    expect(store.getState().toasts.at(-1)?.title).toContain("已创建 3 个后台安装任务");
-    const queued = store.getState().installJobs;
+    expect(store.getState().tasksOpen).toBe(true);
+    expect(store.getState().toasts.at(-1)?.title).toContain("已创建 3 个后台任务");
+    const queued = store.getState().tasks;
     expect(queued).toHaveLength(3);
-    expect(queued.every((job) => job.status === "queued")).toBe(true);
+    expect(queued.every((task) => task.status === "queued")).toBe(true);
+    expect(queued.every((task) => task.taskType === "install" && task.lane === "network")).toBe(true);
 
-    // Cancel the second job while it is still queued.
-    await store.getState().cancelInstallJob(queued[1].id);
+    // Cancel the second task while it is still queued.
+    await store.getState().cancelTask(queued[1].id);
 
     await waitFor(() =>
       store
         .getState()
-        .installJobs.every((job) => ["succeeded", "failed", "cancelled"].includes(job.status)),
+        .tasks.every((task) => ["succeeded", "failed", "cancelled"].includes(task.status)),
     );
-    const finalJobs = store.getState().installJobs;
-    const collection = finalJobs.find((job) => job.source.includes("demo-collection"));
+    const finalTasks = store.getState().tasks;
+    const collection = finalTasks.find((task) => task.source.includes("demo-collection"));
     expect(collection?.status).toBe("succeeded");
     expect(collection?.progress).toBe(1);
     expect(collection?.result?.slug).toBe("demo-collection");
     expect(collection?.result?.kind).toBe("skill");
-    const cancelled = finalJobs.find((job) => job.source.includes("other-skill"));
+    const cancelled = finalTasks.find((task) => task.source.includes("other-skill"));
     expect(cancelled?.status).toBe("cancelled");
     expect(cancelled?.hint).toContain("技能库未被修改");
-    const failed = finalJobs.find((job) => job.source.includes("example.com"));
+    const failed = finalTasks.find((task) => task.source.includes("example.com"));
     expect(failed?.status).toBe("failed");
     expect(failed?.error?.code).toBe("INVALID_ARGUMENT");
     expect(failed?.hint).toContain("不会自动安装任何依赖");
@@ -364,10 +365,84 @@ describe("app store golden paths (mock backend)", () => {
     expect(titles).toContain("后台安装任务失败");
     expect(titles).toContain("安装任务已取消");
 
-    await store.getState().clearFinishedJobs();
-    expect(store.getState().installJobs).toHaveLength(0);
-    store.getState().closeJobs();
-    expect(store.getState().jobsOpen).toBe(false);
+    // Retrying the failed task re-queues it and it fails again deterministically.
+    await store.getState().retryTask(failed!.id);
+    await waitFor(() => {
+      const retried = store.getState().tasks.find((task) => task.id === failed!.id);
+      return retried?.status === "failed";
+    });
+
+    await store.getState().clearFinishedTasks();
+    expect(store.getState().tasks).toHaveLength(0);
+    store.getState().closeTasks();
+    expect(store.getState().tasksOpen).toBe(false);
+  });
+
+  it("manages categories in settings and syncs them to the sidebar list", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    expect(store.getState().categories.length).toBe(13);
+
+    expect(await store.getState().addCategory("数据分析")).toBe(true);
+    expect(store.getState().categories.some((item) => item.name === "数据分析")).toBe(true);
+    expect(await store.getState().addCategory("数据分析")).toBe(false);
+    expect(store.getState().toasts.at(-1)).toMatchObject({ kind: "error", title: "新增分类失败" });
+
+    expect(await store.getState().renameCategory("数据分析", "数据洞察")).toBe(true);
+    expect(store.getState().categories.some((item) => item.name === "数据洞察")).toBe(true);
+    expect(store.getState().categories.some((item) => item.name === "数据分析")).toBe(false);
+
+    expect(await store.getState().deleteCategory("数据洞察")).toBe(true);
+    expect(store.getState().categories.some((item) => item.name === "数据洞察")).toBe(false);
+    expect(store.getState().categories.length).toBe(13);
+  });
+
+  it("scans agent targets in the background and adds a chosen directory", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    const before = store.getState().agents.length;
+    expect(await store.getState().startAgentScan()).toBe(true);
+    const waitFor = async (predicate: () => boolean, timeout = 4000) => {
+      const started = Date.now();
+      while (Date.now() - started < timeout) {
+        if (predicate()) return;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      throw new Error("等待任务超时");
+    };
+    await waitFor(() => store.getState().agentCandidates.length > 0);
+    const candidate = store.getState().agentCandidates[0];
+    // Scanning alone never modifies the mount targets.
+    expect(store.getState().agents.length).toBe(before);
+    expect(await store.getState().addAgentTarget(candidate.path, candidate.label)).toBe(true);
+    const after = store.getState().agents;
+    expect(after.length).toBe(before + 1);
+    expect(after.some((agent) => agent.path === candidate.path)).toBe(true);
+    expect(store.getState().prefs?.visibleAgents).toContain(after[after.length - 1].id);
+    expect(store.getState().agentCandidates.some((item) => item.path === candidate.path)).toBe(false);
+    // Duplicate path is rejected.
+    expect(await store.getState().addAgentTarget(candidate.path)).toBe(false);
+  });
+
+  it("runs built-in probe scan through the background task queue", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    await store.getState().openProbe();
+    expect(store.getState().probeOpen).toBe(true);
+    const waitFor = async (predicate: () => boolean, timeout = 4000) => {
+      const started = Date.now();
+      while (Date.now() - started < timeout) {
+        if (predicate()) return;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      throw new Error("等待探查任务超时");
+    };
+    await waitFor(() => store.getState().probes !== null && !store.getState().probesLoading);
+    expect((store.getState().probes ?? []).length).toBeGreaterThan(0);
+    const probeTask = store.getState().tasks.find((task) => task.taskType === "probe_scan");
+    expect(probeTask?.status).toBe("succeeded");
+    expect(probeTask?.lane).toBe("local");
+    store.getState().closeProbe();
   });
 
   it("installs a local skill with empty summary and selects it", async () => {
@@ -416,10 +491,18 @@ describe("app store golden paths (mock backend)", () => {
     await store.getState().checkAppUpdate();
     const info = store.getState().appUpdate;
     expect(info?.status).toBe("update_available");
-    expect(info?.latestVersion).toBe("1.3.2");
+    expect(info?.latestVersion).toBe("1.3.3");
 
-    await store.getState().downloadAppUpdate("SkillManager_1.3.2_x64-setup.exe");
-    expect(store.getState().appUpdate?.downloadedPath).toContain("SkillManager_1.3.2_x64-setup.exe");
+    await store.getState().downloadAppUpdate("SkillManager_1.3.3_x64-setup.exe");
+    const downloadStarted = Date.now();
+    while (
+      !store.getState().appUpdate?.downloadedPath &&
+      Date.now() - downloadStarted < 4000
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    expect(store.getState().appUpdate?.downloadedPath).toContain("SkillManager_1.3.3_x64-setup.exe");
+    expect(store.getState().tasks.some((task) => task.taskType === "app_update_download" && task.status === "succeeded")).toBe(true);
     await store.getState().installAppUpdate();
     expect(store.getState().toasts.at(-1)?.title).toContain("正在退出并安装更新");
   });
