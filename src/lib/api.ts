@@ -36,6 +36,7 @@ import type {
   SkillListResponse,
   SkillProfileInput,
   SkillProfileResult,
+  SkillSummaryResult,
   SkillUpdateCompleteEvent,
   SkillUpdateInfo,
   SkillUpdateProgressEvent,
@@ -200,6 +201,16 @@ export const api = {
   importSkillMetadata: (json: string) =>
     call<MetadataImportResult>("import_skill_metadata", {
       input: { json } satisfies MetadataImportInput,
+    }),
+
+  updateSkillSummary: (skillId: string, summary: string) =>
+    call<SkillSummaryResult>("update_skill_summary", {
+      input: { skillId, summary } satisfies { skillId: string; summary: string },
+    }),
+
+  importSkillSummaries: (packSlug: string, json: string) =>
+    call<MetadataImportResult>("import_skill_summaries", {
+      input: { packSlug, json } satisfies { packSlug: string; json: string },
     }),
 
   readMetadataFile: (path: string) =>

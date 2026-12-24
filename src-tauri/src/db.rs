@@ -14,13 +14,14 @@ use crate::models::{
     ListQuery, MetadataImportFailure, MetadataImportResult, PackAgentState, PackDetail,
     PackDetailPack, PackListItem, PackListResponse, Prefs, ScriptItem, SkillDocument,
     SkillListItem, SkillListResponse, SkillMetadataImportEntry, SkillProfileInput,
-    SkillProfileResult, SkillSummary, SkillUpdateInfo, Stats, SummaryResult,
+    SkillProfileResult, SkillSummary, SkillSummaryResult, SkillUpdateInfo, Stats, SummaryResult,
 };
 use crate::paths::{escape_like, quote_fts};
 use crate::scanner::{assign_mounts, ScanOutcome, ScannedPack};
 use crate::sources::{normalize_branch_subpath, resolve_source_fields};
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
+pub const MAX_SKILL_SUMMARY_CHARS: usize = 200;
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -125,6 +126,14 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             status TEXT NOT NULL DEFAULT '',
             message TEXT NOT NULL DEFAULT ''
         );
+        CREATE TABLE IF NOT EXISTS skill_summaries (
+            pack_slug TEXT NOT NULL,
+            rel_dir TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'manual',
+            updated_at TEXT,
+            PRIMARY KEY (pack_slug, rel_dir)
+        );
         CREATE INDEX IF NOT EXISTS idx_skills_pack ON skills(pack_slug);
         CREATE INDEX IF NOT EXISTS idx_scripts_pack ON scripts(pack_slug);
         CREATE INDEX IF NOT EXISTS idx_findings_pack ON findings(pack_slug);
@@ -217,6 +226,14 @@ pub fn migrate_schema(conn: &Connection) -> rusqlite::Result<()> {
             checked_at TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL DEFAULT '',
             message TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS skill_summaries (
+            pack_slug TEXT NOT NULL,
+            rel_dir TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'manual',
+            updated_at TEXT,
+            PRIMARY KEY (pack_slug, rel_dir)
         );",
     )?;
 
@@ -1055,7 +1072,8 @@ pub fn list_packs(
     let sql = format!(
         "SELECT p.slug, p.name, p.kind, p.category, p.summary, p.summary_source, p.skill_count,
                 p.version, p.license, p.risk_level, p.risk_score, p.suitable_agents, p.suitable_models,
-                COALESCE(u.status, ''), p.repo, p.owner, p.repo_slug
+                COALESCE(u.status, ''), p.repo, p.owner, p.repo_slug,
+                p.description, p.url, p.branch, p.subpath
          FROM packs p LEFT JOIN pack_updates u ON u.pack_slug = p.slug
          WHERE {where_sql}"
     );
@@ -1088,6 +1106,10 @@ pub fn list_packs(
             repo: row.get(14)?,
             owner: row.get(15)?,
             repo_slug: row.get(16)?,
+            description: row.get(17)?,
+            url: row.get(18)?,
+            branch: row.get(19)?,
+            subpath: row.get(20)?,
         })
     })?;
     let all_items = rows.collect::<Result<Vec<_>, _>>()?;
@@ -1356,8 +1378,11 @@ pub fn get_pack_detail(
 
     let skills: Vec<SkillSummary> = {
         let mut stmt = conn.prepare(
-            "SELECT id, name, mount, rel_dir, description, version, license, allowed_tools, chars, files, risk_level
-             FROM skills WHERE pack_slug = ?1 ORDER BY rel_dir COLLATE NOCASE",
+            "SELECT s.id, s.name, s.mount, s.rel_dir, s.description, s.version, s.license,
+                    s.allowed_tools, s.chars, s.files, s.risk_level, COALESCE(ss.summary, '')
+             FROM skills s
+             LEFT JOIN skill_summaries ss ON ss.pack_slug = s.pack_slug AND ss.rel_dir = s.rel_dir
+             WHERE s.pack_slug = ?1 ORDER BY s.rel_dir COLLATE NOCASE",
         )?;
         let rows = stmt.query_map(params![slug], |row| {
             Ok(SkillSummary {
@@ -1372,6 +1397,8 @@ pub fn get_pack_detail(
                 chars: row.get::<_, i64>(8)?.max(0) as usize,
                 files: row.get::<_, i64>(9)?.max(0) as usize,
                 risk_level: row.get(10)?,
+                summary: row.get(11)?,
+                reference: String::new(),
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()?
@@ -1504,6 +1531,8 @@ pub fn get_skill_document(conn: &Connection, skill_id: &str) -> AppResult<SkillD
                     hash: row.get(11)?,
                     risk_level: row.get(14)?,
                     findings: Vec::new(),
+                    summary: String::new(),
+                    reference: String::new(),
                 })
             },
         )
@@ -1519,7 +1548,196 @@ pub fn get_skill_document(conn: &Connection, skill_id: &str) -> AppResult<SkillD
     let findings = stmt
         .query_map(params![skill_id], row_to_finding)?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(SkillDocument { findings, ..doc })
+    let summary = get_skill_summary(conn, &doc.pack_slug, &doc.rel_dir)?;
+    Ok(SkillDocument {
+        summary,
+        findings,
+        ..doc
+    })
+}
+
+/// Short Chinese description of a sub-skill (V1.3.5 §20.2). Stored separately from `skills`
+/// because `apply_scan` rebuilds the skills rows for every rescanned pack.
+pub fn get_skill_summary(conn: &Connection, pack_slug: &str, rel_dir: &str) -> AppResult<String> {
+    let summary: Option<String> = conn
+        .query_row(
+            "SELECT summary FROM skill_summaries WHERE pack_slug = ?1 AND rel_dir = ?2",
+            params![pack_slug, rel_dir],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(summary.unwrap_or_default())
+}
+
+fn normalize_skill_summary(summary: &str) -> AppResult<String> {
+    let trimmed = summary.trim();
+    if trimmed.chars().count() > MAX_SKILL_SUMMARY_CHARS {
+        return Err(AppError::invalid(format!(
+            "简要中文描述最多 {MAX_SKILL_SUMMARY_CHARS} 个字符"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn save_skill_summary(
+    conn: &Connection,
+    pack_slug: &str,
+    rel_dir: &str,
+    summary: &str,
+    source: &str,
+) -> AppResult<String> {
+    let trimmed = normalize_skill_summary(summary)?;
+    if trimmed.is_empty() {
+        conn.execute(
+            "DELETE FROM skill_summaries WHERE pack_slug = ?1 AND rel_dir = ?2",
+            params![pack_slug, rel_dir],
+        )?;
+        return Ok(String::new());
+    }
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    conn.execute(
+        "INSERT INTO skill_summaries(pack_slug, rel_dir, summary, source, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(pack_slug, rel_dir) DO UPDATE SET
+            summary = excluded.summary, source = excluded.source, updated_at = excluded.updated_at",
+        params![pack_slug, rel_dir, trimmed, source, now],
+    )?;
+    Ok(trimmed)
+}
+
+fn get_skill_summary_record(
+    conn: &Connection,
+    pack_slug: &str,
+    rel_dir: &str,
+) -> AppResult<(String, String, Option<String>)> {
+    let row: Option<(String, String, Option<String>)> = conn
+        .query_row(
+            "SELECT summary, source, updated_at FROM skill_summaries WHERE pack_slug = ?1 AND rel_dir = ?2",
+            params![pack_slug, rel_dir],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    Ok(row.unwrap_or_else(|| (String::new(), String::new(), None)))
+}
+
+pub fn update_skill_summary(
+    conn: &Connection,
+    skill_id: &str,
+    summary: &str,
+) -> AppResult<SkillSummaryResult> {
+    let (pack_slug, rel_dir): (String, String) = conn
+        .query_row(
+            "SELECT pack_slug, rel_dir FROM skills WHERE id = ?1",
+            params![skill_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found(format!("未找到技能：{skill_id}")))?;
+    let saved = save_skill_summary(conn, &pack_slug, &rel_dir, summary, "manual")?;
+    let (_, source, updated_at) = get_skill_summary_record(conn, &pack_slug, &rel_dir)?;
+    Ok(SkillSummaryResult {
+        id: skill_id.to_string(),
+        summary: saved,
+        summary_source: source,
+        summary_updated_at: updated_at,
+    })
+}
+
+/// Imports short Chinese descriptions for the sub-skills of one pack (V1.3.5 §20.2).
+/// Entries are `{ "relDir": "...", "summary": "..." }`; failures are isolated per entry.
+pub fn import_skill_summaries_json(
+    conn: &Connection,
+    pack_slug: &str,
+    raw_json: &str,
+) -> AppResult<MetadataImportResult> {
+    let slug = pack_slug.trim();
+    if slug.is_empty() {
+        return Err(AppError::invalid("缺少技能包标识"));
+    }
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT slug FROM packs WHERE slug = ?1",
+            params![slug],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(AppError::not_found(format!("未找到技能：{slug}")));
+    }
+    let trimmed = raw_json.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::invalid("请粘贴 AI 生成的简述 JSON"));
+    }
+    if trimmed.len() > 1024 * 1024 {
+        return Err(AppError::invalid("简述 JSON 过大（最多 1MB）"));
+    }
+    let value: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|err| AppError::invalid(format!("JSON 解析失败：{err}")))?;
+    let entries: Vec<serde_json::Value> = match value {
+        serde_json::Value::Array(items) => items,
+        serde_json::Value::Object(map) => {
+            if let Some(list) = ["skills", "items", "summaries"]
+                .iter()
+                .find_map(|key| map.get(*key).and_then(|value| value.as_array()))
+            {
+                list.clone()
+            } else {
+                vec![serde_json::Value::Object(map)]
+            }
+        }
+        _ => {
+            return Err(AppError::invalid(
+                "简述 JSON 应为对象数组或 {\"skills\":[...]}",
+            ))
+        }
+    };
+    if entries.is_empty() {
+        return Err(AppError::invalid("没有可导入的简述条目"));
+    }
+    let known: HashSet<String> = {
+        let mut stmt = conn.prepare("SELECT rel_dir FROM skills WHERE pack_slug = ?1")?;
+        let rows = stmt.query_map(params![slug], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<HashSet<_>, _>>()?
+    };
+    let mut succeeded: Vec<String> = Vec::new();
+    let mut failed: Vec<MetadataImportFailure> = Vec::new();
+    for item in entries {
+        let rel_dir = item
+            .get("relDir")
+            .or_else(|| item.get("rel_dir"))
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let label = if rel_dir.is_empty() {
+            "(缺少 relDir)".to_string()
+        } else {
+            rel_dir.clone()
+        };
+        if rel_dir.is_empty() {
+            failed.push(MetadataImportFailure {
+                slug: label,
+                error: AppError::invalid("缺少 relDir 字段"),
+            });
+            continue;
+        }
+        if !known.contains(&rel_dir) {
+            failed.push(MetadataImportFailure {
+                slug: label,
+                error: AppError::not_found(format!("该技能包下没有 relDir 为 {rel_dir} 的子技能")),
+            });
+            continue;
+        }
+        let summary = item
+            .get("summary")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        match save_skill_summary(conn, slug, &rel_dir, summary, "ai") {
+            Ok(_) => succeeded.push(rel_dir),
+            Err(error) => failed.push(MetadataImportFailure { slug: label, error }),
+        }
+    }
+    Ok(MetadataImportResult { succeeded, failed })
 }
 
 pub fn update_summary(
@@ -3147,5 +3365,128 @@ mod tests {
             delete_category(&conn, "唯一分类").unwrap_err().code,
             crate::error::codes::INVALID_ARGUMENT
         );
+    }
+
+    #[test]
+    fn schema_v5_adds_skill_summaries_table_in_place() {
+        let (_tmp, conn, _agents) = fixture();
+        conn.execute_batch("DROP TABLE skill_summaries; PRAGMA user_version = 4;")
+            .unwrap();
+        migrate_schema(&conn).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 5);
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM skill_summaries", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn skill_summaries_persist_across_rescan_and_validate_length() {
+        let (tmp, mut conn, agents) = fixture();
+        let packs = tmp.path().join("vault").join("_packs");
+        let skill_id = "docx/skills/main".to_string();
+        let saved =
+            update_skill_summary(&conn, &skill_id, "  生成与编辑 Word 文档的简述。  ").unwrap();
+        assert_eq!(saved.id, skill_id);
+        assert_eq!(saved.summary, "生成与编辑 Word 文档的简述。");
+        assert_eq!(saved.summary_source, "manual");
+        assert!(saved.summary_updated_at.is_some());
+        let selected = vec!["claude".to_string()];
+        let detail = get_pack_detail(&conn, "docx", &selected, &agents, Some(tmp.path())).unwrap();
+        assert_eq!(detail.skills[0].summary, "生成与编辑 Word 文档的简述。");
+        let doc = get_skill_document(&conn, &skill_id).unwrap();
+        assert_eq!(doc.summary, "生成与编辑 Word 文档的简述。");
+
+        // Rescanning rebuilds `skills` rows but must keep the saved summary.
+        let outcome = scan_packs(&packs, &HashMap::new(), true, |_| {}).unwrap();
+        apply_scan(&mut conn, &outcome, true).unwrap();
+        let detail = get_pack_detail(&conn, "docx", &selected, &agents, Some(tmp.path())).unwrap();
+        assert_eq!(detail.skills[0].summary, "生成与编辑 Word 文档的简述。");
+
+        // Length limit: 200 chars ok, 201 rejected; empty string clears the record.
+        let ok = "字".repeat(MAX_SKILL_SUMMARY_CHARS);
+        assert_eq!(
+            update_skill_summary(&conn, &skill_id, &ok).unwrap().summary,
+            ok
+        );
+        let too_long = "字".repeat(MAX_SKILL_SUMMARY_CHARS + 1);
+        assert_eq!(
+            update_skill_summary(&conn, &skill_id, &too_long)
+                .unwrap_err()
+                .code,
+            crate::error::codes::INVALID_ARGUMENT
+        );
+        let cleared = update_skill_summary(&conn, &skill_id, "   ").unwrap();
+        assert_eq!(cleared.summary, "");
+        assert!(cleared.summary_updated_at.is_none());
+        assert_eq!(get_skill_summary(&conn, "docx", "skills/main").unwrap(), "");
+        assert_eq!(
+            update_skill_summary(&conn, "missing/skills/main", "x")
+                .unwrap_err()
+                .code,
+            crate::error::codes::NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn skill_summary_import_isolates_failures() {
+        let (_tmp, conn, _agents) = fixture();
+        let json = r#"[
+            {"relDir": "skills/main", "summary": "导入的 Word 简述"},
+            {"relDir": "skills/missing", "summary": "没有这个子技能"},
+            {"summary": "缺少 relDir"},
+            {"relDir": "skills/main", "summary": ""}
+        ]"#;
+        let result = import_skill_summaries_json(&conn, "docx", json).unwrap();
+        assert_eq!(result.succeeded.len(), 2);
+        assert!(result.succeeded.iter().all(|slug| slug == "skills/main"));
+        assert_eq!(result.failed.len(), 2);
+        assert!(result
+            .failed
+            .iter()
+            .any(|item| item.slug == "skills/missing"));
+        assert!(result
+            .failed
+            .iter()
+            .any(|item| item.slug == "(缺少 relDir)"));
+        // The last entry cleared the summary written by the first one.
+        assert_eq!(get_skill_summary(&conn, "docx", "skills/main").unwrap(), "");
+
+        let wrap = r#"{"skills":[{"relDir":"skills/main","summary":"包装对象里的简述"}]}"#;
+        let result = import_skill_summaries_json(&conn, "docx", wrap).unwrap();
+        assert_eq!(result.succeeded, vec!["skills/main".to_string()]);
+        assert_eq!(
+            get_skill_summary(&conn, "docx", "skills/main").unwrap(),
+            "包装对象里的简述"
+        );
+        let (_, source, _) = get_skill_summary_record(&conn, "docx", "skills/main").unwrap();
+        assert_eq!(source, "ai");
+        assert_eq!(
+            import_skill_summaries_json(&conn, "missing", "[]")
+                .unwrap_err()
+                .code,
+            crate::error::codes::NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn list_packs_exposes_metadata_fields_for_batch_prompt() {
+        let (_tmp, conn, agents) = fixture();
+        conn.execute(
+            "UPDATE packs SET description = '官方描述', url = 'https://github.com/o/r', branch = 'main', subpath = 'skills/docx' WHERE slug = 'docx'",
+            [],
+        )
+        .unwrap();
+        let all = list_packs(&conn, &query(&["claude"]), &agents).unwrap();
+        let docx = all.items.iter().find(|item| item.slug == "docx").unwrap();
+        assert_eq!(docx.description, "官方描述");
+        assert_eq!(docx.url, "https://github.com/o/r");
+        assert_eq!(docx.branch, "main");
+        assert_eq!(docx.subpath, "skills/docx");
+        let pdf = all.items.iter().find(|item| item.slug == "pdf").unwrap();
+        assert_eq!(pdf.url, "");
     }
 }

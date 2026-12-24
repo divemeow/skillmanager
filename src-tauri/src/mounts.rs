@@ -418,6 +418,49 @@ fn collect_skill_units(packs_root: &Path, slug: &str) -> AppResult<Vec<SkillUnit
     Ok(units)
 }
 
+/// Computes the slash-command name (without the leading `/`) for every skill unit of a pack
+/// (V1.3.5 §20.3). Mounted units use the actual link name found in an agent target directory
+/// (including collision prefixes); unmounted units get the name the mount rules would pick.
+pub fn reference_names_for_pack(
+    agents: &[AgentDef],
+    packs_root: &Path,
+    slug: &str,
+) -> HashMap<String, String> {
+    let mut names = HashMap::new();
+    let Ok(units) = collect_skill_units(packs_root, slug) else {
+        return names;
+    };
+    let agent_roots: Vec<PathBuf> = agents
+        .iter()
+        .map(|agent| agent.path_buf())
+        .filter(|path| path.is_dir())
+        .filter_map(|path| std::fs::canonicalize(&path).ok())
+        .collect();
+    for unit in &units {
+        let mut linked: Option<String> = None;
+        for root in &agent_roots {
+            if let Some(link) = find_link_to_target(root, &unit.target, packs_root) {
+                if let Some(name) = link.file_name() {
+                    linked = Some(name.to_string_lossy().to_string());
+                    break;
+                }
+            }
+        }
+        let reference = linked.unwrap_or_else(|| {
+            if unit.rel_dir == "." {
+                slug.to_string()
+            } else if let Some(root) = agent_roots.first() {
+                pick_unit_link_name(root, packs_root, slug, unit)
+                    .unwrap_or_else(|| crate::scanner::sanitize_mount_candidate(&unit.default_name))
+            } else {
+                crate::scanner::sanitize_mount_candidate(&unit.default_name)
+            }
+        });
+        names.insert(unit.rel_dir.clone(), reference);
+    }
+    names
+}
+
 /// Finds an own link in `agent_root` that already points at `target` (any link name).
 fn find_link_to_target(agent_root: &Path, target: &Path, packs_root: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(agent_root).ok()?;
@@ -1878,5 +1921,59 @@ mod tests {
         assert!(cleared.failed.is_empty());
         assert!(packs.join("alpha").join("SKILL.md").is_file());
         assert!(agent_root.join("beta").is_dir());
+    }
+
+    #[test]
+    fn reference_names_use_actual_links_and_predict_otherwise() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let packs = tmp.path().join("vault").join("_packs");
+        write_skill(&packs, "alpha", ".", "alpha", "# alpha");
+        write_skill(&packs, "aa", "skills/shared", "shared", "# shared by aa");
+        write_skill(&packs, "aa", "skills/one", "one", "# one");
+        write_skill(&packs, "bb", "skills/shared", "shared", "# shared by bb");
+        let packs_canon = std::fs::canonicalize(&packs).unwrap();
+        let mut conn = setup_db(&packs);
+        let agents = test_agents(tmp.path(), 1);
+
+        // Unmounted: root skill predicts the slug; nested skills predict their directory names.
+        let refs = reference_names_for_pack(&agents, &packs_canon, "alpha");
+        assert_eq!(refs.get(".").map(String::as_str), Some("alpha"));
+        let refs = reference_names_for_pack(&agents, &packs_canon, "aa");
+        assert_eq!(refs.get("skills/one").map(String::as_str), Some("one"));
+        assert_eq!(
+            refs.get("skills/shared").map(String::as_str),
+            Some("shared")
+        );
+
+        // Mounting bb after aa makes its colliding sub-skill use the qualified link name.
+        set_pack_enabled(&mut conn, &agents, &packs_canon, "aa", "agent0", true).unwrap();
+        set_pack_enabled(&mut conn, &agents, &packs_canon, "bb", "agent0", true).unwrap();
+        let refs = reference_names_for_pack(&agents, &packs_canon, "bb");
+        assert_eq!(
+            refs.get("skills/shared").map(String::as_str),
+            Some("bb--shared")
+        );
+        let refs = reference_names_for_pack(&agents, &packs_canon, "aa");
+        assert_eq!(
+            refs.get("skills/shared").map(String::as_str),
+            Some("shared")
+        );
+        assert_eq!(refs.get("skills/one").map(String::as_str), Some("one"));
+
+        // With aa still mounted, bb's unmounted prediction still sees the occupied name.
+        set_pack_enabled(&mut conn, &agents, &packs_canon, "bb", "agent0", false).unwrap();
+        let refs = reference_names_for_pack(&agents, &packs_canon, "bb");
+        assert_eq!(
+            refs.get("skills/shared").map(String::as_str),
+            Some("bb--shared")
+        );
+        // After unmounting both, the prediction falls back to the plain directory name.
+        set_pack_enabled(&mut conn, &agents, &packs_canon, "aa", "agent0", false).unwrap();
+        let refs = reference_names_for_pack(&agents, &packs_canon, "bb");
+        assert_eq!(
+            refs.get("skills/shared").map(String::as_str),
+            Some("shared")
+        );
     }
 }

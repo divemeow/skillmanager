@@ -10,8 +10,8 @@ use crate::models::{
     ClearResult, InstallBatchInput, InstallBatchResult, InstallFailure, InstallInput,
     InstallResult, ListQuery, MetadataImportInput, MetadataImportResult, PackDetail,
     PackListResponse, Prefs, ReclassifyResult, ScanStarted, SkillBackup, SkillDocument,
-    SkillListResponse, SkillProfileInput, SkillProfileResult, SkillUpdateInfo, SourceProbeInput,
-    SourceProbeResult, StartupMetrics, StartupReport, SummaryResult, TaskIdInput,
+    SkillListResponse, SkillProfileInput, SkillProfileResult, SkillSummaryResult, SkillUpdateInfo,
+    SourceProbeInput, SourceProbeResult, StartupMetrics, StartupReport, SummaryResult, TaskIdInput,
 };
 use crate::state::{report_ui_ready as write_ready, start_scan, AppState, CoreState, ScanMode};
 use crate::watcher;
@@ -96,6 +96,20 @@ pub struct SkillRollbackInput {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SkillSummaryInput {
+    pub skill_id: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummariesImportInput {
+    pub pack_slug: String,
+    pub json: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AssetInput {
     pub asset_name: String,
 }
@@ -171,13 +185,23 @@ pub async fn get_pack_detail(
         let core = inner.core.lock();
         let selected = resolve_agent_ids(&core.db, &core.agents, &input.agent_ids)?;
         let root = core.workspace.as_ref().map(|ws| ws.root.clone());
-        db::get_pack_detail(
+        let mut detail = db::get_pack_detail(
             &core.db,
             &input.slug,
             &selected,
             &core.agents,
             root.as_deref(),
-        )
+        )?;
+        if let Some(ws) = core.workspace.as_ref() {
+            let references =
+                crate::mounts::reference_names_for_pack(&core.agents, &ws.packs_dir, &input.slug);
+            for skill in &mut detail.skills {
+                if let Some(reference) = references.get(&skill.rel_dir) {
+                    skill.reference = reference.clone();
+                }
+            }
+        }
+        Ok(detail)
     })
     .await
     .map_err(|e| AppError::internal(format!("读取技能详情失败：{e}")))?
@@ -189,7 +213,33 @@ pub fn get_skill_document(
     input: SkillDocInput,
 ) -> AppResult<SkillDocument> {
     let core = state.inner.core.lock();
-    db::get_skill_document(&core.db, &input.skill_id)
+    let mut doc = db::get_skill_document(&core.db, &input.skill_id)?;
+    if let Some(ws) = core.workspace.as_ref() {
+        let references =
+            crate::mounts::reference_names_for_pack(&core.agents, &ws.packs_dir, &doc.pack_slug);
+        if let Some(reference) = references.get(&doc.rel_dir) {
+            doc.reference = reference.clone();
+        }
+    }
+    Ok(doc)
+}
+
+#[tauri::command]
+pub fn update_skill_summary(
+    state: State<'_, AppState>,
+    input: SkillSummaryInput,
+) -> AppResult<SkillSummaryResult> {
+    let core = state.inner.core.lock();
+    db::update_skill_summary(&core.db, &input.skill_id, &input.summary)
+}
+
+#[tauri::command]
+pub fn import_skill_summaries(
+    state: State<'_, AppState>,
+    input: SummariesImportInput,
+) -> AppResult<MetadataImportResult> {
+    let core = state.inner.core.lock();
+    db::import_skill_summaries_json(&core.db, &input.pack_slug, &input.json)
 }
 
 #[tauri::command]

@@ -2,6 +2,29 @@
 
 所有重要变更记录在此文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。自 1.3.1 起版本号每次更新递增 0.0.1（patch 位 +1：1.3.0 → 1.3.1 → 1.3.2 …）。
 
+## 1.3.5 - 2026-12-24
+
+依据 `SPEC.md §20` 的增量规格：子技能（含单技能）简要中文描述与可复制的 `/引用命令`、SKILL.md 子技能树去掉冗余的 `skills` 显示层、批量元数据提示词附带来源链接并支持按条目勾选范围与缺失项快捷筛选。
+
+### Added
+
+- **子技能简要中文描述**：SQLite schema v5 新增 `skill_summaries(pack_slug, rel_dir, summary, source, updated_at)`（与每次扫描重建的 `skills` 行分开，重扫和更新都不会丢）；`get_pack_detail` / `get_skill_document` 返回 `summary`；命令 `update_skill_summary({ skillId, summary })`（≤200 字，空串清除）与 `import_skill_summaries({ packSlug, json })`（`[{relDir, summary}]`，按 relDir 匹配、失败按条隔离）。SKILL.md 标签页的文档头部新增「简要中文描述」卡片（编辑/保存）与「复制 AI 简述提示词」（`buildSkillBriefPrompt`），树头部新增「复制全部简述提示词」（`buildSkillBriefBatchPrompt`）与「批量导入…」对话框；树行在名称下方显示 `/引用名 · 简述`。单技能的根 `SKILL.md` 使用同一套字段与提示词。
+- **可复制的引用命令**：`mounts::reference_names_for_pack` 为每个挂载单元计算引用名——已挂载取实际联接名（含 `agent-skills--…` 冲突前缀），未挂载按挂载规则预测；`SkillSummary` / `SkillDocument` 新增 `reference`。树行与文档头部显示 `引用命令 /brainstorming` 并提供复制按钮（复制 `/brainstorming`，提示「已复制引用命令 /brainstorming」）；未挂载时文档徽章标注「挂载后生效」。
+- **批量元数据提示词增强**：`PackListItem` 新增 `description/url/branch/subpath`；`buildMetadataBatchPrompt(packs, { selectedSlugs, rewriteExisting, extraLinks })` 每行附带 `链接：<url 或 GitHub /tree/… 或（未登记来源）>` 与 `概述/描述/版本/许可` 的缺失标注，并要求结合仓库链接核对；默认只补标「缺」的字段，`rewriteExisting` 时要求重新生成。`MetadataImportDialog` 打开时取全部已安装条目，新增勾选列表（搜索、`缺概述`/`缺来源` 徽章、仓库链接）与「全选 / 清空 / 缺概述 / 缺来源 / 信息不全」快捷按钮、已选计数及「重写已有内容（覆盖已填写的概述等）」复选框；提示词只包含勾选条目。
+
+### Changed
+
+- `SkillDocPanel` 的子技能树按 `src/lib/skillTree.ts`（`commonSkillWrapper` / `displayRelPath`）剥离所有子技能共享的顶层目录（如 `skills/`），只影响显示：Superpowers 顶层直接是子技能，Skills for Real Engineers 顶层是 `engineering` 等分类；`relDir`、挂载与引用名不变；搜索同时匹配显示名、原始 `relDir`、`description`、`summary` 与 `reference`。
+- Mock 同步 `skillSummaries`、`update_skill_summary`、`import_skill_summaries`、`summary`/`reference` 字段与 `list_packs` 新字段；store 新增 `updateSkillSummary`、`importSkillSummaries`；相关界面文案同步。
+- 版本号递增为 `1.3.5`。
+
+### Verified
+
+- `npm run verify:web`：lint/tsc 通过；Vitest 52/52；首屏 JS 177.39 KiB gzip（181,650 bytes，预算 250 KiB）；7 个懒加载 chunk（含 `TasksDialog`）；生产包无 Mock；无 bat 启动链路。
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；`cargo test` 104 passed / 0 failed / 2 ignored（新增 schema v5 迁移、简述保存/长度校验/重扫保留、简述批量导入失败隔离、`reference_names_for_pack`、`list_packs` 新字段测试）。
+- 发布产物：`skillmanager.exe` 12,734,464 bytes；`SkillManager_1.3.5_x64-setup.exe` 6,310,062 bytes（SHA-256 `e79cf446ff12243abae3c8bdc5174ea9c5025fc6838354c020dcd353bdb07d75`）；`SkillManager_1.3.5_x64-portable.zip` 5,694,185 bytes（SHA-256 `73a4f924cecc80cf9875dfa56b0e353d3160811aee1f7caff2711cb2e94de0e7`）；`RELEASE_CHAIN_OK version=1.3.5`；构建后 exe/安装器扫描无本机用户名路径。
+- 真实 release exe 隔离验证 `VERIFY_135_OK`：SKILL.md 子技能树剥离公共 `skills/` 层（Superpowers 顶层 15 个子技能；Skills for Real Engineers 顶层为 `engineering` 等分类，展开后 `/ask-matt`）、简述编辑/保存/重扫保留/树行显示、复制 `/引用命令` 与单条/全部简述提示词 toast、批量导入简述成功与失败隔离、批量元数据对话框条目勾选与「缺概述/缺来源/信息不全」快捷按钮、提示词仓库链接与缺失标注及「重写已有内容」开关。
+
 ## 1.3.4 - 2026-12-24
 
 依据 `SPEC.md §19` 的增量规格：修复技能包挂载后无法在智能体 `/` 菜单里引用的问题（挂载模型改为按智能体能发现的 SKILL.md 目录建联接），并按 humanizer 方法重写面向用户的中文描述文案。

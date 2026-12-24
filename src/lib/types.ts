@@ -143,6 +143,10 @@ export interface PackListItem {
   repo: string;
   owner: string;
   repoSlug: string;
+  description: string;
+  url: string;
+  branch: string;
+  subpath: string;
 }
 
 export interface PackListResponse {
@@ -234,6 +238,15 @@ export interface SkillSummary {
   chars: number;
   files: number;
   riskLevel: RiskLevel;
+  summary: string;
+  reference: string;
+}
+
+export interface SkillSummaryResult {
+  id: string;
+  summary: string;
+  summarySource: string;
+  summaryUpdatedAt: string | null;
 }
 
 export interface ScriptItem {
@@ -321,6 +334,8 @@ export interface SkillDocument {
   hash: string;
   riskLevel: RiskLevel;
   findings: Finding[];
+  summary: string;
+  reference: string;
 }
 
 export interface DuplicateSkip {

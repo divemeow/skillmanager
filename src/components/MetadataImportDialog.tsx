@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Braces, CheckCircle2, Copy, FileJson, Upload, XCircle } from "lucide-react";
+import { Braces, CheckCircle2, Copy, FileJson, Search, Upload, XCircle } from "lucide-react";
 
 import { api, isTauriRuntime } from "@/lib/api";
-import { buildMetadataBatchPrompt } from "@/lib/prompts";
-import type { MetadataImportResult } from "@/lib/types";
-import { errorMessage } from "@/lib/utils";
+import { buildMetadataBatchPrompt, sourceLinkForPack } from "@/lib/prompts";
+import type { MetadataImportResult, PackListItem } from "@/lib/types";
+import { cn, errorMessage } from "@/lib/utils";
 import { pendingKey, useAppStore } from "@/store/useAppStore";
 
-import { Button, Dialog, DialogContent, Textarea } from "./ui/primitives";
+import { Badge, Button, Checkbox, Dialog, DialogContent, Input, Textarea } from "./ui/primitives";
 
 const SAMPLE_JSON = `[
   {
@@ -39,8 +39,6 @@ const SAMPLE_JSON = `[
 
 export default function MetadataImportDialog() {
   const open_ = useAppStore((s) => s.metadataOpen);
-  const packs = useAppStore((s) => s.packs);
-  const selection = useAppStore((s) => s.selection);
   const pending = useAppStore((s) => s.pending);
   const closeMetadataImport = useAppStore((s) => s.closeMetadataImport);
   const importMetadata = useAppStore((s) => s.importMetadata);
@@ -50,19 +48,87 @@ export default function MetadataImportDialog() {
   const [json, setJson] = useState("");
   const [result, setResult] = useState<MetadataImportResult | null>(null);
   const [loadingFile, setLoadingFile] = useState(false);
-
-  const prompt = useMemo(() => buildMetadataBatchPrompt(packs, selection), [packs, selection]);
+  const [allPacks, setAllPacks] = useState<PackListItem[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [filter, setFilter] = useState("");
+  const [rewriteExisting, setRewriteExisting] = useState(false);
 
   useEffect(() => {
-    if (open_) {
-      setJson("");
-      setResult(null);
-      setLoadingFile(false);
-    }
+    if (!open_) return;
+    setJson("");
+    setResult(null);
+    setLoadingFile(false);
+    setFilter("");
+    setRewriteExisting(false);
+    setLoadError(null);
+    setAllPacks(null);
+    setChecked(new Set());
+    let cancelled = false;
+    const initialSelection = useAppStore.getState().selection;
+    (async () => {
+      try {
+        const res = await api.listPacks({ query: "", filter: "all", category: null, agentIds: [] });
+        if (cancelled) return;
+        setAllPacks(res.items);
+        const slugs = new Set(res.items.map((item) => item.slug));
+        const preselect = initialSelection.filter((slug) => slugs.has(slug));
+        setChecked(new Set(preselect.length > 0 ? preselect : res.items.map((item) => item.slug)));
+      } catch (error) {
+        if (cancelled) return;
+        setAllPacks([]);
+        setLoadError(errorMessage(error));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [open_]);
+
+  const packs = useMemo(() => allPacks ?? [], [allPacks]);
+  const missingSummary = useMemo(() => packs.filter((item) => !item.summary.trim()), [packs]);
+  const missingSource = useMemo(() => packs.filter((item) => !sourceLinkForPack(item)), [packs]);
+  const incomplete = useMemo(
+    () =>
+      packs.filter(
+        (item) =>
+          !item.summary.trim() ||
+          !sourceLinkForPack(item) ||
+          !item.description.trim() ||
+          !item.version.trim() ||
+          !item.license.trim(),
+      ),
+    [packs],
+  );
+  const filteredPacks = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return packs;
+    return packs.filter((item) =>
+      `${item.slug} ${item.name} ${item.summary} ${item.repo}`.toLowerCase().includes(q),
+    );
+  }, [packs, filter]);
+  const selectedPacks = useMemo(() => packs.filter((item) => checked.has(item.slug)), [packs, checked]);
+  const prompt = useMemo(() => {
+    if (selectedPacks.length === 0) return "";
+    return buildMetadataBatchPrompt(packs, {
+      selectedSlugs: selectedPacks.map((item) => item.slug),
+      rewriteExisting,
+    });
+  }, [packs, selectedPacks, rewriteExisting]);
 
   if (!open_) return null;
   const busy = Boolean(pending[pendingKey("metadataImport")]);
+
+  const toggleOne = (slug: string) =>
+    setChecked((prev) => {
+      const next = new Set(prev);
+      if (next.has(slug)) next.delete(slug);
+      else next.add(slug);
+      return next;
+    });
+  const selectMany = (items: PackListItem[]) => setChecked(new Set(items.map((item) => item.slug)));
+  const selectAll = () => setChecked(new Set(packs.map((item) => item.slug)));
+  const clearAll = () => setChecked(new Set());
 
   const loadFile = async () => {
     if (!isTauriRuntime() || loadingFile) return;
@@ -96,7 +162,7 @@ export default function MetadataImportDialog() {
   return (
     <Dialog open onOpenChange={(next) => !next && !busy && closeMetadataImport()}>
       <DialogContent
-        className="w-[min(94vw,780px)]"
+        className="w-[min(96vw,860px)]"
         title={
           <span className="flex items-center gap-2">
             <span className="grid size-7 place-items-center rounded-lg bg-accent text-accent-foreground">
@@ -107,9 +173,16 @@ export default function MetadataImportDialog() {
         }
         description={'粘贴 AI 按提示词生成的 JSON，或读取 .json 文件；可以是单个对象、对象数组或 {"skills":[...]}。只更新你给出的字段，没给的保持原样；未知 slug 或无效条目会单独列出。'}
       >
-        <div className="space-y-3.5">
+        <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => void copyText(prompt, "已复制 AI 元数据提示词")}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!prompt}
+              onClick={() =>
+                void copyText(prompt, `已复制 AI 元数据提示词（${selectedPacks.length} 个条目）`)
+              }
+            >
               <Copy className="size-3.5" aria-hidden="true" />
               复制 AI 元数据提示词
             </Button>
@@ -120,10 +193,142 @@ export default function MetadataImportDialog() {
               </Button>
             )}
             <span className="ml-auto text-[11px] text-muted-foreground">
-              {selection.length > 0
-                ? `提示词已聚焦左侧选中的 ${selection.length} 个技能`
-                : `提示词会附带当前 ${packs.length} 个已安装技能的 slug 列表`}
+              已选 {selectedPacks.length} / {packs.length} 个条目 · 提示词只包含勾选的条目
             </span>
+          </div>
+
+          <div className="rounded-xl border border-border/75 bg-background/35 p-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-xs font-semibold">选择要更新的条目</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                onClick={selectAll}
+              >
+                全选
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                onClick={clearAll}
+              >
+                清空
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                disabled={missingSummary.length === 0}
+                onClick={() => selectMany(missingSummary)}
+              >
+                缺概述 ({missingSummary.length})
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                disabled={missingSource.length === 0}
+                onClick={() => selectMany(missingSource)}
+              >
+                缺来源 ({missingSource.length})
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                disabled={incomplete.length === 0}
+                onClick={() => selectMany(incomplete)}
+              >
+                信息不全 ({incomplete.length})
+              </Button>
+              <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-[11.5px] text-foreground">
+                <Checkbox
+                  checked={rewriteExisting}
+                  onCheckedChange={(value) => setRewriteExisting(value === true)}
+                  aria-label="重写已有内容"
+                />
+                重写已有内容（覆盖已填写的概述等）
+              </label>
+            </div>
+            <div className="relative mt-2">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+                placeholder="筛选条目名称或 slug…"
+                aria-label="筛选要更新元数据的条目"
+                className="h-7 pl-8 text-xs"
+                spellCheck={false}
+              />
+            </div>
+            {loadError ? (
+              <div className="mt-2 py-2 text-[11.5px] text-risk-high">读取已安装条目失败：{loadError}</div>
+            ) : allPacks === null ? (
+              <div className="mt-2 py-3 text-center text-[11.5px] text-muted-foreground">正在读取已安装条目…</div>
+            ) : filteredPacks.length === 0 ? (
+              <div className="mt-2 py-3 text-center text-[11.5px] text-muted-foreground">没有匹配的条目。</div>
+            ) : (
+              <div
+                className="mt-2 max-h-[148px] space-y-0.5 overflow-y-auto pr-1"
+                role="group"
+                aria-label="要更新元数据的条目"
+              >
+                {filteredPacks.map((item) => {
+                  const isChecked = checked.has(item.slug);
+                  const noSummary = !item.summary.trim();
+                  const noSource = !sourceLinkForPack(item);
+                  const link = sourceLinkForPack(item);
+                  return (
+                    <label
+                      key={item.slug}
+                      className={cn(
+                        "flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-[12px] transition-colors hover:bg-muted/50",
+                        isChecked && "bg-accent/35",
+                      )}
+                    >
+                      <Checkbox
+                        checked={isChecked}
+                        onCheckedChange={() => toggleOne(item.slug)}
+                        aria-label={`选择 ${item.name}`}
+                      />
+                      <span className="min-w-0 flex-1 truncate">
+                        <span className="font-medium">{item.name}</span>
+                        <span className="ml-1.5 font-mono text-[10.5px] text-muted-foreground">{item.slug}</span>
+                      </span>
+                      {noSummary && (
+                        <Badge tone="warning" className="h-[18px] shrink-0 px-1.5 text-[10px]">
+                          缺概述
+                        </Badge>
+                      )}
+                      {noSource && (
+                        <Badge tone="neutral" className="h-[18px] shrink-0 px-1.5 text-[10px]">
+                          缺来源
+                        </Badge>
+                      )}
+                      <span
+                        className="hidden max-w-[220px] truncate font-mono text-[10px] text-muted-foreground/80 md:block"
+                        title={link || "未登记来源"}
+                      >
+                        {link || "未登记来源"}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+            <div className="mt-1.5 text-[10.5px] leading-relaxed text-muted-foreground">
+              缺概述＝还没有中文概述（新装的技能默认如此）；缺来源＝没有登记仓库或官网链接；信息不全＝缺概述、来源、官方描述、版本或许可中的任意一项。提示词会为勾选的每个条目附上仓库链接和缺失标注；不勾「重写已有内容」时只补缺失字段，不改动已填写的内容。
+            </div>
           </div>
 
           <details className="rounded-xl border border-border/75 bg-background/35 px-3 py-2 text-[11.5px] text-muted-foreground">
@@ -131,7 +336,7 @@ export default function MetadataImportDialog() {
               查看提示词模板（复制给任意 AI 使用，应用不会自动上传技能内容）
             </summary>
             <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-card/70 px-2.5 py-2 font-mono text-[10.5px] leading-relaxed text-muted-foreground selectable">
-              {prompt}
+              {prompt || "请先在上面勾选至少一个要更新的条目。"}
             </pre>
           </details>
 
@@ -146,7 +351,7 @@ export default function MetadataImportDialog() {
                 setJson(event.target.value);
                 setResult(null);
               }}
-              rows={11}
+              rows={8}
               placeholder={SAMPLE_JSON}
               className="font-mono text-xs leading-relaxed"
               spellCheck={false}

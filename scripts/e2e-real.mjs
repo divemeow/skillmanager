@@ -437,7 +437,7 @@ try {
     JSON.stringify({
       event: "e2e_real",
       ok: true,
-      version: "1.3.4",
+      version: "1.3.5",
       data_dir: dataDir,
       source_intact: true,
       startup_trace: trace,

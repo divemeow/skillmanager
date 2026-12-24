@@ -1,29 +1,65 @@
-import type { PackDetail, PackListItem } from "./types";
+import type { PackDetail, PackListItem, SkillSummary } from "./types";
 import { packKindLabel } from "./utils";
 
 const MAX_EXCERPT = 6000;
+const MAX_BRIEF_EXCERPT = 4000;
 
 const CATEGORY_PROMPT_LIST =
   "文档办公、科研学术、软件开发、前端设计、图表可视化、视频媒体、浏览器自动化、搜索调研、写作内容、营销增长、云与安全、效率方法、综合合集";
 
+type PromptPack = Pick<PackListItem, "slug" | "name" | "summary" | "category" | "kind"> &
+  Partial<
+    Pick<
+      PackListItem,
+      "description" | "version" | "license" | "url" | "owner" | "repoSlug" | "repo" | "branch" | "subpath"
+    >
+  >;
+
+/** Source link shown to the AI for a pack: official URL, else the GitHub repo (with /tree/… for subpaths). */
+export function sourceLinkForPack(pack: PromptPack): string {
+  const url = (pack.url ?? "").trim();
+  const owner = (pack.owner ?? "").trim();
+  const repoSlug = (pack.repoSlug ?? "").trim();
+  const base = url || (owner && repoSlug ? `https://github.com/${owner}/${repoSlug}` : "");
+  if (!base) return "";
+  const subpath = (pack.subpath ?? "").trim().replace(/^\/+|\/+$/g, "");
+  if (!subpath) return base;
+  if (!/^https:\/\/github\.com\/[^/]+\/[^/]+\/?$/i.test(base)) return base;
+  const branch = (pack.branch ?? "").trim() || "main";
+  return `${base.replace(/\/+$/, "")}/tree/${branch}/${subpath}`;
+}
+
+export interface MetadataBatchPromptOptions {
+  selectedSlugs?: string[];
+  rewriteExisting?: boolean;
+  /** Extra links typed by the user; appended to the prompt. */
+  extraLinks?: string[];
+}
+
 export function buildMetadataBatchPrompt(
-  packs: Pick<PackListItem, "slug" | "name" | "summary" | "category" | "kind">[],
-  selectedSlugs: string[] = [],
+  packs: PromptPack[],
+  options: MetadataBatchPromptOptions = {},
 ): string {
-  const selected = new Set(selectedSlugs);
+  const selected = new Set(options.selectedSlugs ?? []);
+  const rewrite = Boolean(options.rewriteExisting);
   const chosen = selected.size > 0 ? packs.filter((pack) => selected.has(pack.slug)) : packs;
   const listed = chosen
     .slice(0, 300)
     .map((pack) => {
       const summary = pack.summary.trim().replace(/\s+/g, " ");
-      const short = summary.length > 48 ? `${summary.slice(0, 48)}…` : summary || "（暂无概述）";
-      return `- ${pack.slug} | ${packKindLabel(pack.kind)} | ${pack.name} | ${short}`;
+      const short = summary.length > 48 ? `${summary.slice(0, 48)}…` : summary || "缺";
+      const link = sourceLinkForPack(pack);
+      const desc = Boolean((pack.description ?? "").trim());
+      const version = Boolean((pack.version ?? "").trim());
+      const license = Boolean((pack.license ?? "").trim());
+      return `- ${pack.slug} | ${packKindLabel(pack.kind)} | ${pack.name} | 链接：${link || "（未登记来源）"} | 概述：${short} | 描述：${desc ? "有" : "缺"} | 版本：${version ? "有" : "缺"} | 许可：${license ? "有" : "缺"}`;
     })
     .join("\n");
   const more =
     chosen.length > 300
       ? `\n…其余 ${chosen.length - 300} 个已安装条目未列出；请以我提供的 slug 或链接为准。`
       : "";
+  const extraLinks = (options.extraLinks ?? []).map((link) => link.trim()).filter(Boolean);
   return [
     "你是 SkillManager 技能库的元数据编辑。SkillManager 中的顶层条目分两种类型：「技能」（目录内只有一个 SKILL.md）与「技能包」（整合多个子技能的合集，常见于 GitHub 上的 skills 合集仓库；挂载和撤下由整包一个总开关控制）。请根据我提供的链接、仓库信息与下方已安装列表，为每个条目生成可直接导入 SkillManager 的元数据 JSON。",
     '只输出一个合法 JSON 数组（或 {"skills":[...]}），不要 Markdown 代码围栏、注释或额外解释。',
@@ -47,16 +83,73 @@ export function buildMetadataBatchPrompt(
     "}",
     "",
     "规则：",
-    "1. 我可能会提供若干链接（每行一个）。请逐一分析并匹配下方已安装列表中的 slug（通常等于仓库名或子目录名的小写连字符形式）。若找不到匹配项，仍输出条目并给出建议 slug，同时在 name 中注明建议名称。",
+    "1. 只处理下方「当前已安装条目」里列出的条目；每个条目都附了仓库或官网链接，请结合链接里的官方信息和仓库主页核对，不要凭猜测编造。如果我另外给了链接，也请逐一分析并匹配到对应 slug。",
     "2. 先判断类型再写概述：链接仓库内有多个 SKILL.md（如 skills/<name>/SKILL.md 结构）→ 技能包（kind=bundle），概述面向整包；仓库只有一个 SKILL.md → 技能（kind=skill），概述面向该技能本身。不要把技能包的概述写成其中某一个子技能的说明。",
-    "3. 只填写能够从链接、仓库主页或材料中确认的内容；无法确认的字段直接省略，不要编造版本、许可或依赖。",
+    rewrite
+      ? "3. 请根据每个条目的链接重新生成可确认的字段（会覆盖现有内容）；只填写能够从仓库主页或材料中确认的内容，无法确认的字段直接省略，不要编造版本、许可或依赖。"
+      : "3. 只补充标注为「缺」的字段：没有标「缺」的字段不要输出（避免覆盖我已填写的内容）；只填写能够从仓库主页或材料中确认的内容，无法确认的字段直接省略，不要编造版本、许可或依赖。",
     "4. dependencies 只能引用下方已安装列表里实际存在的 slug；没有依赖时输出空数组。技能包内部的子技能不是依赖，不要写进 dependencies。",
     "5. summary 使用简体中文；suitableAgents / suitableModels 最多各 6 个标签。",
     "6. 多个条目输出为 JSON 数组；只有一个条目时也输出只含一个对象的数组。",
     "",
-    "当前已安装条目（slug | 类型 | 名称 | 当前概述）：",
+    "当前已安装条目（slug | 类型 | 名称 | 链接 | 概述 | 描述 | 版本 | 许可）：",
     listed || "（当前技能库为空；请以我提供的链接为准生成条目）",
     more,
+    ...(extraLinks.length > 0 ? ["", "我另外提供的链接：", ...extraLinks.map((link) => `- ${link}`)] : []),
+  ].join("\n");
+}
+
+/** Single sub-skill (or single root skill) short Chinese description prompt (V1.3.5 §20.2). */
+export function buildSkillBriefPrompt(
+  detail: PackDetail,
+  skill: Pick<SkillSummary, "name" | "relDir" | "description">,
+  skillBody: string,
+): string {
+  const excerptSource = (skillBody || "").trim();
+  const excerpt =
+    excerptSource.length > MAX_BRIEF_EXCERPT
+      ? `${excerptSource.slice(0, MAX_BRIEF_EXCERPT)}\n…（内容已截断）`
+      : excerptSource || "（未读取到 SKILL.md 正文，请只根据名称、描述与路径概括）";
+  const pathLabel =
+    skill.relDir === "."
+      ? `${detail.pack.slug}/SKILL.md（根技能）`
+      : `${detail.pack.slug}/${skill.relDir}/SKILL.md`;
+  return [
+    "请为下面这个 SkillManager 子技能写一段简短的中文描述，方便我在列表里一眼看懂它做什么、什么时候用。",
+    "要求：30–80 个字，一小段简体中文，不要 Markdown、列表、引号或标题；只说清用途和适用场景，不要夸大，也不要编造材料里没有的内容。",
+    "只输出这段描述本身，不要任何解释。",
+    "",
+    `技能包：${detail.pack.name}（${detail.pack.slug}）${detail.pack.kind === "skill" ? " · 单技能" : ` · 共 ${detail.pack.skillCount} 个子技能`}`,
+    `技能名称：${skill.name}`,
+    `路径：${pathLabel}`,
+    `官方描述：${skill.description || "（无）"}`,
+    "",
+    `SKILL.md 片段（最多 ${MAX_BRIEF_EXCERPT} 字）：`,
+    "```markdown",
+    excerpt,
+    "```",
+  ].join("\n");
+}
+
+/** Batch short-description prompt for all sub-skills of a bundle (V1.3.5 §20.2). */
+export function buildSkillBriefBatchPrompt(detail: PackDetail): string {
+  const listed = detail.skills
+    .slice(0, 200)
+    .map(
+      (skill) =>
+        `- ${skill.relDir} | ${skill.name} | ${skill.description.replace(/\s+/g, " ").slice(0, 100) || "（无描述）"}`,
+    )
+    .join("\n");
+  return [
+    "请为下面这个 SkillManager 技能包里的每个子技能写一段简短的中文描述。",
+    "要求：每条 30–80 个字，一小段简体中文，说清它做什么、什么时候用；不要夸大，不要编造，也不要改写 relDir。",
+    '只输出一个合法 JSON 数组，不要 Markdown 代码围栏或额外解释；每项格式：{"relDir": "<原样照抄>", "summary": "<简短中文描述>"}。',
+    "",
+    `技能包：${detail.pack.name}（${detail.pack.slug}），共 ${detail.pack.skillCount} 个子技能。`,
+    `说明：${detail.pack.description || "（无）"}`,
+    "",
+    "子技能列表（relDir | 名称 | 官方描述）：",
+    listed || "（无）",
   ].join("\n");
 }
 

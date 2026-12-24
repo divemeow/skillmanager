@@ -491,9 +491,9 @@ describe("app store golden paths (mock backend)", () => {
     await store.getState().checkAppUpdate();
     const info = store.getState().appUpdate;
     expect(info?.status).toBe("update_available");
-    expect(info?.latestVersion).toBe("1.3.5");
+    expect(info?.latestVersion).toBe("1.3.6");
 
-    await store.getState().downloadAppUpdate("SkillManager_1.3.5_x64-setup.exe");
+    await store.getState().downloadAppUpdate("SkillManager_1.3.6_x64-setup.exe");
     const downloadStarted = Date.now();
     while (
       !store.getState().appUpdate?.downloadedPath &&
@@ -501,7 +501,7 @@ describe("app store golden paths (mock backend)", () => {
     ) {
       await new Promise((resolve) => setTimeout(resolve, 15));
     }
-    expect(store.getState().appUpdate?.downloadedPath).toContain("SkillManager_1.3.5_x64-setup.exe");
+    expect(store.getState().appUpdate?.downloadedPath).toContain("SkillManager_1.3.6_x64-setup.exe");
     expect(store.getState().tasks.some((task) => task.taskType === "app_update_download" && task.status === "succeeded")).toBe(true);
     await store.getState().installAppUpdate();
     expect(store.getState().toasts.at(-1)?.title).toContain("正在退出并安装更新");
@@ -611,5 +611,43 @@ describe("app store golden paths (mock backend)", () => {
     const single = store.getState().toasts.at(-1);
     expect(single?.title).toContain("已挂载");
     expect(single?.message).not.toContain("子技能");
+  });
+
+  it("saves and imports sub-skill brief descriptions and exposes slash references", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    await store.getState().selectPack("superpowers");
+    const detail = store.getState().detail;
+    const skill = detail?.skills.find((item) => item.relDir === "skills/brainstorming");
+    expect(skill).toBeTruthy();
+    expect(skill?.reference).toBe("brainstorming");
+    expect(skill?.summary).toBe("");
+    await store.getState().selectSkill(skill!.id);
+    expect(store.getState().doc?.reference).toBe("brainstorming");
+
+    const ok = await store.getState().updateSkillSummary(skill!.id, "  头脑风暴：把模糊想法追问成可执行方案。  ");
+    expect(ok).toBe(true);
+    expect(store.getState().doc?.summary).toBe("头脑风暴：把模糊想法追问成可执行方案。");
+    expect(
+      store.getState().detail?.skills.find((item) => item.id === skill!.id)?.summary,
+    ).toBe("头脑风暴：把模糊想法追问成可执行方案。");
+    expect(store.getState().toasts.at(-1)?.title).toContain("简要中文描述已保存");
+
+    const result = await store.getState().importSkillSummaries(
+      "superpowers",
+      JSON.stringify([
+        { relDir: "skills/writing-plans", summary: "先写实施计划再动手。" },
+        { relDir: "skills/nope", summary: "未知子技能" },
+      ]),
+    );
+    expect(result?.succeeded).toEqual(["skills/writing-plans"]);
+    expect(result?.failed.length).toBe(1);
+    expect(
+      store.getState().detail?.skills.find((item) => item.relDir === "skills/writing-plans")?.summary,
+    ).toBe("先写实施计划再动手。");
+
+    const tooLong = await store.getState().updateSkillSummary(skill!.id, "字".repeat(201));
+    expect(tooLong).toBe(false);
+    expect(store.getState().toasts.at(-1)?.kind).toBe("error");
   });
 });

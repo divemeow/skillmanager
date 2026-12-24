@@ -177,6 +177,10 @@ pub struct PackListItem {
     pub repo: String,
     pub owner: String,
     pub repo_slug: String,
+    pub description: String,
+    pub url: String,
+    pub branch: String,
+    pub subpath: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,6 +286,12 @@ pub struct SkillSummary {
     pub chars: usize,
     pub files: usize,
     pub risk_level: String,
+    /// Short Chinese description saved in `skill_summaries` (V1.3.5 §20.2).
+    #[serde(default)]
+    pub summary: String,
+    /// Slash-command name without the leading `/` (V1.3.5 §20.3).
+    #[serde(default)]
+    pub reference: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -385,6 +395,20 @@ pub struct SkillDocument {
     pub hash: String,
     pub risk_level: String,
     pub findings: Vec<Finding>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub reference: String,
+}
+
+/// Result of saving a sub-skill's short Chinese description (V1.3.5 §20.2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillSummaryResult {
+    pub id: String,
+    pub summary: String,
+    pub summary_source: String,
+    pub summary_updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

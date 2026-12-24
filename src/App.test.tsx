@@ -73,11 +73,13 @@ describe("App end-to-end shell (mock backend)", () => {
     expect(screen.getByText("子技能目录")).toBeInTheDocument();
     expect(screen.getByText("文档结构")).toBeInTheDocument();
 
-    // The sub-skill directory tree is collapsed by default: only the first level is shown.
-    expect(screen.queryByText("docx-templates")).not.toBeInTheDocument();
-    const folder = screen.getByRole("treeitem", { name: /skills/ });
-    fireEvent.click(folder);
-    const child = await screen.findByText("docx-templates");
+    // The redundant shared `skills/` wrapper is stripped for display: sub-skills show up at top level.
+    expect(screen.getByText("docx-templates")).toBeInTheDocument();
+    expect(screen.getByText("docx-redline")).toBeInTheDocument();
+    expect(screen.queryByRole("treeitem", { name: /skills/ })).not.toBeInTheDocument();
+    expect(screen.getByText("/docx-templates")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "复制引用命令 /docx-templates" }).length).toBeGreaterThan(0);
+    const child = screen.getByText("docx-templates");
     fireEvent.click(child);
     await waitFor(() => {
       expect(useAppStore.getState().doc?.name).toBe("docx-templates");

@@ -1,9 +1,9 @@
-# SkillManager V1.3.4 规格说明书（SPEC）
+# SkillManager V1.3.5 规格说明书（SPEC）
 
-> 状态：V1.3.4 增量已锁定（V1.0.0 基线 + §13 / §14 / §15 / §16 / §17 / §18 / §19 增补）  
+> 状态：V1.3.5 增量已锁定（V1.0.0 基线 + §13 / §14 / §15 / §16 / §17 / §18 / §19 / §20 增补）  
 > 生效日期：2026-12-24（V1.0.0 基线 2026-12-19）  
 > 规格地位：**文档即源码。SPEC 是唯一真实数据源。** 任何实现必须先能追溯到本文件中的条款；实现需要偏离时，先修改本 SPEC、写明理由与影响，再改代码。  
-> **优先级：§19 是 V1.3.4 的增量规格，与前文（含 §13–§18）冲突时一律以 §19 为准；§18 优先于 §17，§17 优先于 §16，§16 优先于 §15，§15 优先于 §14，§14 优先于 §13，§13 仍优先于 §1–§11。**  
+> **优先级：§20 是 V1.3.5 的增量规格，与前文（含 §13–§19）冲突时一律以 §20 为准；§19 优先于 §18，§18 优先于 §17，§17 优先于 §16，§16 优先于 §15，§15 优先于 §14，§14 优先于 §13，§13 仍优先于 §1–§11。**  
 > 诊断依据：`DIAGNOSIS.md`（阶段 0 输出）
 
 ---
@@ -473,6 +473,7 @@ npm run bench:ui
 | 2026-12-20 | 1.2.0 | 新增 §14（优先级最高）：ZIP 多选与批量安装（`install_skills_batch`）；技能元数据/官方链接编辑与 schema v3 回填；批量元数据 JSON 导入与 AI 提示词；GitHub 仓库链接安装（`kind=github`）；从 GitHub 链接探查仓库级基础元数据；v1.2.0 发布与自更新验证 |
 | 2026-12-23 | 1.3.0 | 新增 §15（优先级最高）：重新引入「技能包」作为**类型标签**（`kind=skill/bundle`，schema v4 + `kind_source`），按 SKILL.md 布局自动判定、可手动/批量导入修正且重扫不覆盖；安装结果与列表/详情/编辑界面区分技能与技能包；元数据 AI 提示词按类型分别指导整包/单技能概述。**修订 §13 的「不再使用技能包概念」**：理由——GitHub 上大量仓库是多技能合集，与单技能仓库不加区分会误导安装与元数据生成；技能包只是类型标签，挂载模型不变（仍一条顶层联接 + 总开关，§13.3 不变更） |
 | 2026-12-23 | 1.3.1 | 新增 §16（优先级最高）：GitHub 链接安装改为后台异步任务（`start_install_jobs` / `list_install_jobs` / `cancel_install_job` / `clear_finished_install_jobs` + `install-job:update` 事件 + 顶栏「安装任务」入口与进度/取消 UI），不再用模态框阻塞页面；GitHub 解析增强（`/blob/<分支>/…/SKILL.md` 链接、单技能仓库根 SKILL.md 重复副本去重、无可解析 SKILL.md/下载失败时给出明确提示与手动安装引导）；版本号规则改为每次更新递增 0.0.1（1.3.0 → 1.3.1：patch 位 +1） |
+| 2026-12-24 | 1.3.5 | 新增 §20（优先级最高）：SKILL.md 子技能树显示时剥离公共顶层目录（如 `skills/`，仅显示层）；子技能/单技能简要中文描述（schema v5 `skill_summaries`、`update_skill_summary` / `import_skill_summaries`、复制 AI 简述提示词）；每个子技能可复制的 `/引用命令`（`reference` 字段，已挂载取实际联接名、未挂载按规则预测）；批量元数据提示词附带各条目来源链接与缺失标注，对话框支持勾选范围与「全选 / 清空 / 缺概述 / 缺来源 / 信息不全」快捷按钮及「重写已有内容」开关 |
 | 2026-12-24 | 1.3.4 | 新增 §19（优先级最高）：**修订 §13.3/§15 的挂载模型**——根目录含 `SKILL.md` 的条目仍挂一条顶层联接；`SKILL.md` 全在子目录中的条目（技能包、嵌套单技能）改为每个子技能一条目录联接，使智能体的 `/` 斜杠菜单能发现并引用子技能；跨包/已有同名冲突自动加 `<slug>--` 前缀或按子技能跳过；`reconcile_mounts` 把旧整包联接迁移为子技能联接并清理失效/重复联接；`ToggleResult.mounted_links` 与界面可引用提示；按 humanizer 方法重写 README 与应用内中文描述性文案 |
 | 2026-12-24 | 1.3.3 | 新增 §18（优先级最高）：技能更新闭环——单个技能更新改为统一后台任务 `skill_update`（`start_skill_update`，网络通道串行、进度/取消/自动重试），移除同步命令 `update_skill`；批量更新全部可更新技能 `start_skill_updates` 与 `FilterCounts.updates` / 左侧「全部更新 (N)」确认入口；`_archive/pack-backups/` 旁车元数据、`list_skill_backups` 历史备份列表与本地任务 `skill_rollback`（`start_skill_rollback`）一键回滚，回滚前自动备份当前版本并可再次更新 |
 | 2026-12-24 | 1.3.2 | 新增 §17（优先级最高）：统一后台任务调度（network 串行 / local 并行、失败自动重试退避、手动重试、取消；install / skill_update_scan / app_update_download / agent_scan / probe_scan 五类任务与 `task:update` 事件；`TasksDialog` 取代安装任务面板）；自动扫描更新开关与可填写 1–365 天间隔（空闲 5 秒入队、记录 `last_skill_scan_at`）；技能名/来源仓库链接复制；左侧名称下方显示「仓库\名称」；概览精简为「技能包（拥有 N 个子技能）」并删除旧顶层技能说明；挂载目标手动添加目录与后台扫描候选（用户确认后添加）；系统托盘留存与开机自启（默认关闭，HKCU Run `--hidden` 仅托盘启动）；移除「有风险」筛选并左对齐「全部分类」；分类管理（新增/重命名/删除并同步主界面）；探查内置技能单行下拉与后台扫描按钮 |
@@ -887,3 +888,47 @@ npm run bench:ui
 - `npm run verify:web` 通过；store 测试覆盖技能包挂载 toast 可引用提示与 `mountedLinks`；文案断言同步。
 - 版本号三处一致为 `1.3.4`；`CHANGELOG.md` 增加 `1.3.4 - 2026-12-24`；tag `v1.3.4`；Release v1.3.4 含安装器、便携 zip、SHA256SUMS。
 - 真实 exe 验证：隔离安装目录下挂载真实技能包（如 superpowers / skills），核对目标目录出现子技能联接（`<目标目录>/<子技能名>/SKILL.md` 可读）、跨包同名子技能获得 `skills--…` 前缀、撤下后全部联接移除且源目录完好；`D:\APP\SkillManager` 通过应用内「设置 → 应用更新」从 v1.3.3 升级到 v1.3.4，`data/` 与技能库保留，首次启动把旧整包联接迁移为子技能联接。
+
+---
+
+## 20. V1.3.5 增量规格（2026-12-24，优先级最高）
+
+> 需求来源：用户反馈（2026-12-24）——技能包的子技能在 SKILL.md 树里多一层 `skills/`，要逐个点开才知道怎么用；希望子技能有简短的 AI/手动中文描述和可复制的 `/引用命令`；同时批量元数据提示词需要附带每个条目的原始仓库链接，并支持只挑一部分条目生成提示词（含「新装未补全」「缺来源」「信息不全」等快捷选择）。版本号按 §16 规则递增为 1.3.5。
+
+### 20.1 SKILL.md 子技能树：剥离公共顶层目录（仅显示）
+
+- `src/lib/skillTree.ts`：`commonSkillWrapper(skills)` —— 所有非根子技能的 `relDir` 都至少有两段路径且第一段相同（如 `skills/brainstorming`、`skills/engineering/ask-matt` 的首段都是 `skills`）时返回该首段（如 `skills`）；否则返回空串。`displayRelPath(relDir, wrapper)` 去掉该前缀（`skills/brainstorming` → `brainstorming`；`skills/engineering/ask-matt` → `engineering/ask-matt`），只影响界面显示。
+- `SkillDocPanel.tsx::buildTree` 用显示路径建节点：Superpowers（`skills/<子技能>`）顶层直接是子技能；Skills for Real Engineers（`skills/<分类>/<子技能>`）顶层是分类文件夹 `engineering` 等，展开才是子技能。`title` 悬浮提示保留原始相对路径 `skill.relDir`；搜索同时匹配显示名、原始 `relDir`、`description` 与 `summary`。数据库、挂载单元与引用名计算仍使用原始 `relDir`。
+
+### 20.2 子技能简要中文描述
+
+- **存储**：SQLite schema v5，新增表 `skill_summaries(pack_slug TEXT NOT NULL, rel_dir TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'manual', updated_at TEXT, PRIMARY KEY(pack_slug, rel_dir))`；`migrate_schema` 原地建表并把 `user_version` 4→5（不删库；`skills` 行重建不影响简述）。
+- **读取**：`get_pack_detail` 的 `skills[]` 与 `get_skill_document` 返回 `summary`（无记录为空串）；根 `SKILL.md`（`rel_dir="."`，含单技能）与子技能一视同仁。
+- **写入**：命令 `update_skill_summary({ skillId, summary }) -> SkillSummaryResult { id, summary, summarySource, summaryUpdatedAt }`：summary trim 后 ≤200 字（超长 `INVALID_ARGUMENT`），空串删除记录；`skillId` 不存在 `NOT_FOUND`。命令 `import_skill_summaries({ packSlug, json }) -> MetadataImportResult`：JSON 为 `[{ "relDir": "...", "summary": "..." }]` 或 `{"skills":[...]}`，按 `relDir` 精确匹配该包已有子技能并覆盖写入（`source=ai`），未知 relDir/超长条目单独记入 `failed`（`slug` 字段放 relDir），不影响其它条目。
+- **提示词**（`src/lib/prompts.ts`，只写入剪贴板）：`buildSkillBriefPrompt(detail, skill, skillBody)` 生成单条提示词——包含技能包与子技能名称/路径、frontmatter 描述、≤4000 字 SKILL.md 片段，要求输出 30–80 字、一小段、简体中文，说明做什么、什么时候用，只输出正文；`buildSkillBriefBatchPrompt(detail)` 为整包生成批量提示词，要求输出 `[{ "relDir": "<子技能的 relDir>", "summary": "..." }]` JSON（列出现有子技能的 relDir、名称与描述）。
+- **界面**（SKILL.md 标签页）：树行在名称下方显示 `/引用名 · 简述`（简述为空时只显示引用名），截断；右侧文档头部新增「简要中文描述」卡片：显示当前简述，可编辑保存（≤200 字，空即清除），「复制 AI 简述提示词」按钮复制单条提示词；树头部新增「复制全部简述提示词」与「批量导入简述…」（对话框粘贴 JSON → `importSkillSummaries` → 显示成功/失败明细并刷新详情）。单技能使用同一套字段与提示词。
+
+### 20.3 引用命令（可复制）
+
+- `mounts::reference_names_for_pack(packs_root, agents, slug) -> HashMap<rel_dir, reference>`：对每个挂载单元，若任一智能体目标目录中存在指向该单元的自有联接，取其联接名（含冲突前缀，如 `agent-skills--test-driven-development`）；否则按 §19.1 命名规则预测（根单元为 `slug`；嵌套单元取 `candidate_unit_names` 中第一个对首个存在的目标目录可用的名字，无目标目录时取默认名）。
+- `SkillSummary` 与 `SkillDocument` 新增 `reference: String`（不带斜杠）；`get_pack_detail` / `get_skill_document` 填充。
+- 界面：树行与文档头部引用徽章展示 `引用命令 /<reference>` 并提供复制按钮（复制 `/<reference>`，toast「已复制引用命令 /brainstorming」）；`aria-label="复制引用命令 /<reference>"`。未挂载时显示预测名并在文档徽章标注「挂载后生效」。
+
+### 20.4 批量元数据提示词增强
+
+- `PackListItem` 新增 `description`、`url`、`branch`、`subpath`（`list_packs` SQL 一并查出；Mock 同步），供提示词附带来源链接。
+- `buildMetadataBatchPrompt(packs, options?: { selectedSlugs?: string[]; rewriteExisting?: boolean })`：
+  - 已安装列表每行：`- slug | 类型 | 名称 | 链接：<url 或 https://github.com/owner/repo[/tree/branch/subpath] 或（未登记来源）> | 概述：<摘要或「缺」> | 描述：有/缺 | 版本：有/缺 | 许可：有/缺`；
+  - 规则新增：只处理列出的条目；`rewriteExisting=false` 时只补充标注为「缺」的字段，已填写且没有标「缺」的字段不要输出（避免覆盖用户内容）；`rewriteExisting=true` 时按仓库重写全部可确认字段；明确要求结合每个条目的仓库链接核对官方信息。
+- `MetadataImportDialog`：打开时通过 `api.listPacks` 取全部已安装条目（不受侧栏筛选影响）；新增「选择要更新的条目」区：搜索框 + 快捷按钮「全选」「清空」「缺概述」「缺来源」「信息不全」+ 可滚动的复选列表（名称、slug、`缺概述`/`缺来源` 徽章）与已选计数；快捷按钮定义：缺概述 = `summary.trim()===""`；缺来源 = 无 `url` 且无 `owner/repoSlug`；信息不全 = 上述任一或 `description`/`version`/`license` 为空。侧栏有选中项时默认勾选这些条目，否则默认全选。新增「重写已有内容（覆盖已填写的概述等）」复选框（默认不勾）。复制提示词只包含勾选条目；无勾选时禁用并提示。JSON 导入逻辑不变。
+
+### 20.5 界面与 Mock
+
+- `useAppStore` 新增 `updateSkillSummary(skillId, summary)`（更新 `detail.skills` 与 `doc`，toast）与 `importSkillSummaries(packSlug, json)`（调用命令、刷新详情、toast 结果）；Mock 同步 `skillSummaries` 状态与 `update_skill_summary` / `import_skill_summaries`，`get_pack_detail` / `get_skill_document` 返回 `summary` 与 `reference`（根技能 `slug`，嵌套技能默认名），`list_packs` 返回新增字段。
+
+### 20.6 V1.3.5 验收
+
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` 通过；新增测试覆盖：schema v4→v5 迁移与 `skill_summaries` 建表、简述保存/长度校验/重扫后保留、批量导入成功与失败隔离、`reference_names_for_pack`（根技能、未挂载预测、已挂载实际名与冲突前缀）、`list_packs` 新字段。
+- `npm run verify:web` 通过；新增 `src/lib/skillTree.test.ts`（`commonSkillWrapper` / `displayRelPath`：单层子技能、分类层、含根技能、不共享首段）；`prompts.test.ts` 覆盖批量提示词附带链接/缺失标注/选择与重写开关、简述提示词；store 测试覆盖 `updateSkillSummary`、`importSkillSummaries` 与 mock 的 `reference`/`summary`。
+- 版本号三处一致为 `1.3.5`；`CHANGELOG.md` 增加 `1.3.5 - 2026-12-24`；tag `v1.3.5`；Release v1.3.5 含安装器、便携 zip、SHA256SUMS。
+- 真实 exe 验证：隔离目录下 `superpowers` 的 SKILL.md 树顶层直接是子技能、`skills` 分类包顶层是 `engineering` 等分类文件夹；文档头部显示 `引用命令 /brainstorming` 与简要描述编辑，保存后重扫仍保留；批量导入简述与复制提示词 toast 正常；批量元数据对话框的条目勾选、快捷按钮、「缺概述/缺来源」徽章与提示词中的仓库链接与缺失标注可见；`D:\APP\SkillManager` 通过应用内「设置 → 应用更新」从 v1.3.4 升级到 v1.3.5，`data/` 保留。

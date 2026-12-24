@@ -41,6 +41,7 @@ import type {
   SkillProfileInput,
   SkillProfileResult,
   SkillSummary,
+  SkillSummaryResult,
   SkillUpdateCompleteEvent,
   SkillUpdateInfo,
   SkillUpdateResult,
@@ -504,6 +505,8 @@ function buildMockState() {
       chars: 1800 + ((idx * 977 + spec.slug.length * 131) % 9000),
       files: 2 + (idx % 5),
       riskLevel: spec.risk === "high" && idx === 0 ? "high" : "none",
+      summary: "",
+      reference: "",
     }));
     const findings: Finding[] = [];
     if (spec.risk === "high") {
@@ -693,6 +696,7 @@ function buildMockState() {
     appUpdate: null as AppUpdateInfo | null,
     tasks: [] as BackgroundTask[],
     skillBackups: {} as Record<string, SkillBackup[]>,
+    skillSummaries: {} as Record<string, string>,
     agentCandidates: [] as AgentCandidate[],
     categories: [...CATEGORIES],
     agents: AGENTS.map((a) => ({ ...a })),
@@ -1088,6 +1092,37 @@ function mockMountedLinks(pack: MockPack): string[] {
   return [pack.slug];
 }
 
+const MAX_MOCK_SKILL_SUMMARY = 200;
+
+function mockSkillKey(packSlug: string, relDir: string): string {
+  return `${packSlug}::${relDir}`;
+}
+
+function mockSkillReference(packSlug: string, skill: SkillSummary): string {
+  return skill.relDir === "." ? packSlug : skill.name;
+}
+
+function mockSkillView(p: MockPack, skill: SkillSummary): SkillSummary {
+  const s = getState();
+  return {
+    ...skill,
+    summary: s.skillSummaries[mockSkillKey(p.slug, skill.relDir)] ?? "",
+    reference: mockSkillReference(p.slug, skill),
+  };
+}
+
+function mockSaveSkillSummary(packSlug: string, relDir: string, raw: string): string {
+  const s = getState();
+  const trimmed = raw.trim();
+  if ([...trimmed].length > MAX_MOCK_SKILL_SUMMARY) {
+    throw makeError("INVALID_ARGUMENT", `简要中文描述最多 ${MAX_MOCK_SKILL_SUMMARY} 个字符`);
+  }
+  const key = mockSkillKey(packSlug, relDir);
+  if (!trimmed) delete s.skillSummaries[key];
+  else s.skillSummaries[key] = trimmed;
+  return trimmed;
+}
+
 let state: ReturnType<typeof buildMockState> | null = null;
 function getState() {
   if (!state) state = buildMockState();
@@ -1433,7 +1468,7 @@ function checkAppUpdateMock(): AppUpdateInfo {
   if (!repo) {
     info = {
       status: "not_configured",
-      currentVersion: "1.3.4",
+      currentVersion: "1.3.5",
       latestVersion: "",
       releaseUrl: "",
       notes: "",
@@ -1446,7 +1481,7 @@ function checkAppUpdateMock(): AppUpdateInfo {
   } else if (repo === "error/network") {
     info = {
       status: "error",
-      currentVersion: "1.3.4",
+      currentVersion: "1.3.5",
       latestVersion: "",
       releaseUrl: "",
       notes: "",
@@ -1457,42 +1492,42 @@ function checkAppUpdateMock(): AppUpdateInfo {
       downloadedPath: null,
     };
   } else if (repo === "demo/update" || repo === "demo/updates") {
-    const tag = "v1.3.5";
+    const tag = "v1.3.6";
     const notes = "## 更新内容\n- 示例：改进挂载与更新体验\n- 示例：修复若干问题";
     info = {
       status: "update_available",
-      currentVersion: "1.3.4",
-      latestVersion: "1.3.5",
+      currentVersion: "1.3.5",
+      latestVersion: "1.3.6",
       releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
       notes,
       publishedAt: "2026-12-20T08:00:00Z",
       assets: [
         {
-          name: "SkillManager_1.3.5_x64-setup.exe",
-          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.5_x64-setup.exe`,
+          name: "SkillManager_1.3.6_x64-setup.exe",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.6_x64-setup.exe`,
           size: 5242880,
         },
         {
-          name: "SkillManager_1.3.5_x64-portable.zip",
-          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.5_x64-portable.zip`,
+          name: "SkillManager_1.3.6_x64-portable.zip",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.6_x64-portable.zip`,
           size: 4194304,
         },
       ],
       checkedAt,
-      message: "发现新版本 v1.3.5（当前 v1.3.4）",
+      message: "发现新版本 v1.3.6（当前 v1.3.5）",
       downloadedPath: null,
     };
   } else {
     info = {
       status: "up_to_date",
-      currentVersion: "1.3.4",
-      latestVersion: "1.3.4",
+      currentVersion: "1.3.5",
+      latestVersion: "1.3.5",
       releaseUrl: `https://github.com/${repo}/releases/latest`,
       notes: "",
       publishedAt: "",
       assets: [],
       checkedAt,
-      message: "已是最新版本 v1.3.4",
+      message: "已是最新版本 v1.3.5",
       downloadedPath: null,
     };
   }
@@ -1507,7 +1542,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
     case "bootstrap": {
       const selected = s.prefs.selectedAgents;
       const boot: Bootstrap = {
-        version: "1.3.4",
+        version: "1.3.5",
         workspace: {
           configured: true,
           root: s.workspace,
@@ -1569,6 +1604,10 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
           repo: p.repo,
           owner: p.owner,
           repoSlug: p.repoSlug,
+          description: p.description,
+          url: p.url,
+          branch: p.branch,
+          subpath: p.subpath,
         }))
         .sort((a, b) => a.name.localeCompare(b.name));
       const all = filterPacks({ ...input, filter: "all" });
@@ -1626,7 +1665,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
         pack: base.pack,
         agents: base.agentStates,
         dependencies: base.deps,
-        skills: p.skills,
+        skills: p.skills.map((sk) => mockSkillView(p, sk)),
         scripts: p.scripts,
         scriptTotal: p.scripts.length,
         scriptsTruncated: false,
@@ -1671,6 +1710,8 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
             hash: "m0ck" + p.slug.length.toString(16),
             riskLevel: sk.riskLevel,
             findings: p.findings.filter((f) => f.skillId === sk.id),
+            summary: s.skillSummaries[mockSkillKey(p.slug, sk.relDir)] ?? "",
+            reference: mockSkillReference(p.slug, sk),
           };
           return doc as T;
         }
@@ -1958,6 +1999,8 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
         chars: 0,
         files: 1,
         riskLevel: "none",
+        summary: "",
+        reference: "",
       };
       const now = nowString();
       s.packs.push({
@@ -2262,6 +2305,77 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
               ? (error as AppError)
               : makeError("INTERNAL", String(error));
           failed.push({ slug, error: appError });
+        }
+      }
+      const result: MetadataImportResult = { succeeded, failed };
+      return result as T;
+    }
+    case "update_skill_summary": {
+      const input = (args?.input ?? {}) as { skillId?: string; summary?: string };
+      const skillId = (input.skillId ?? "").trim();
+      for (const p of s.packs) {
+        const sk = p.skills.find((item) => item.id === skillId);
+        if (!sk) continue;
+        const saved = mockSaveSkillSummary(p.slug, sk.relDir, input.summary ?? "");
+        const result: SkillSummaryResult = {
+          id: skillId,
+          summary: saved,
+          summarySource: saved ? "manual" : "",
+          summaryUpdatedAt: saved ? nowString() : null,
+        };
+        return result as T;
+      }
+      throw makeError("NOT_FOUND", `未找到技能：${skillId}`);
+    }
+    case "import_skill_summaries": {
+      const input = (args?.input ?? {}) as { packSlug?: string; json?: string };
+      const packSlug = (input.packSlug ?? "").trim();
+      const p = s.packs.find((item) => item.slug === packSlug);
+      if (!p) throw makeError("NOT_FOUND", `未找到技能：${packSlug}`);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(input.json ?? "");
+      } catch (error) {
+        throw makeError("INVALID_ARGUMENT", `JSON 解析失败：${String(error)}`);
+      }
+      const entries: unknown[] = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === "object"
+          ? Array.isArray((parsed as { skills?: unknown[] }).skills)
+            ? (parsed as { skills: unknown[] }).skills
+            : Array.isArray((parsed as { items?: unknown[] }).items)
+              ? (parsed as { items: unknown[] }).items
+              : Array.isArray((parsed as { summaries?: unknown[] }).summaries)
+                ? (parsed as { summaries: unknown[] }).summaries
+                : [parsed]
+          : [];
+      if (entries.length === 0) throw makeError("INVALID_ARGUMENT", "没有可导入的简述条目");
+      const succeeded: string[] = [];
+      const failed: MetadataImportFailure[] = [];
+      for (const raw of entries) {
+        const entry = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+        const relDir = String(entry.relDir ?? entry.rel_dir ?? "").trim();
+        const label = relDir || "(缺少 relDir)";
+        if (!relDir) {
+          failed.push({ slug: label, error: makeError("INVALID_ARGUMENT", "缺少 relDir 字段") });
+          continue;
+        }
+        if (!p.skills.some((sk) => sk.relDir === relDir)) {
+          failed.push({
+            slug: label,
+            error: makeError("NOT_FOUND", `该技能包下没有 relDir 为 ${relDir} 的子技能`),
+          });
+          continue;
+        }
+        try {
+          mockSaveSkillSummary(packSlug, relDir, String(entry.summary ?? ""));
+          succeeded.push(relDir);
+        } catch (error) {
+          const appError =
+            error && typeof error === "object" && "message" in error
+              ? (error as AppError)
+              : makeError("INTERNAL", String(error));
+          failed.push({ slug: label, error: appError });
         }
       }
       const result: MetadataImportResult = { succeeded, failed };

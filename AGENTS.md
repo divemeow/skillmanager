@@ -4,9 +4,9 @@
 
 ## 项目概览
 
-**SkillManager V1.3.4** 是一个 Windows 桌面应用：用一个原生窗口管理本地 AI Agent 技能（`vault/_packs/<slug>/…/SKILL.md`）。顶层目录按 `SKILL.md` 数量分「技能」（1 个）与「技能包」（≥2 个，合集），其内部任意层级的 `SKILL.md` 是「子技能」（数据库/命令内部仍沿用 `packs` 等历史命名）。类型自动判定（`scanner.rs::auto_kind`）、可手动修正（`kind_source=manual` 重扫不覆盖）。根目录含 SKILL.md 的条目在目标目录创建一条顶层目录联接；SKILL.md 都在子目录里的技能包（与嵌套单技能）为每个子技能各创建一条联接，智能体可在 `/` 菜单直接引用；可同时挂载到顶栏多选的多个智能体目标；并提供只读探查、内置/重复跳过、依赖探测、分类与资料编辑、技能安装/更新、应用自更新与启发式安全审计。
+**SkillManager V1.3.5** 是一个 Windows 桌面应用：用一个原生窗口管理本地 AI Agent 技能（`vault/_packs/<slug>/…/SKILL.md`）。顶层目录按 `SKILL.md` 数量分「技能」（1 个）与「技能包」（≥2 个，合集），其内部任意层级的 `SKILL.md` 是「子技能」（数据库/命令内部仍沿用 `packs` 等历史命名）。类型自动判定（`scanner.rs::auto_kind`）、可手动修正（`kind_source=manual` 重扫不覆盖）。根目录含 SKILL.md 的条目在目标目录创建一条顶层目录联接；SKILL.md 都在子目录里的技能包（与嵌套单技能）为每个子技能各创建一条联接，智能体可在 `/` 菜单直接引用；可同时挂载到顶栏多选的多个智能体目标；并提供只读探查、内置/重复跳过、依赖探测、分类与资料编辑、技能安装/更新、应用自更新与启发式安全审计。
 
-- **唯一真理源**：`SPEC.md`（条款编号如 §4.4、§6.2；V1.1.0–V1.3.4 增量规格见 §13–§19，冲突时以 §19 为准）。代码是生成物。
+- **唯一真理源**：`SPEC.md`（条款编号如 §4.4、§6.2；V1.1.0–V1.3.5 增量规格见 §13–§20，冲突时以 §20 为准）。代码是生成物。
 - **AI 辅助声明**：本项目代码由 AI 辅助生成（DeepSeek V4.1 Flash 1214 + Claude 客户端 / Claude Code），并经维护者审阅、测试与验证；详见 `README.md`。
 - **开源协议**：MIT OR Apache-2.0 双协议（`LICENSE-MIT`、`LICENSE-APACHE`），`package.json` / `Cargo.toml` 的 `license` 字段同步保持一致。
 - **历史诊断**：`DIAGNOSIS.md` 解释了为什么重写、为什么这样分层。
@@ -22,8 +22,8 @@ Rust 后端（src-tauri/src/）—— 唯一安全边界
   scanner.rs      rayon 按包并行 + ignore 遍历 + mtime 指纹增量 + frontmatter/脚本/审计
   audit.rs        8 条启发式规则（只读，不执行脚本）
   classify.rs     13 类分类体系 + 适用智能体/模型标签规则
-  db.rs           SQLite（WAL）+ FTS5(trigram) 查询、详情、prefs、schema v4 迁移、元数据/批量导入/更新记录、技能/技能包类型
-  mounts.rs       挂载单元（根技能一条顶层联接；技能包按子技能逐个联接，冲突自动 <slug>-- 前缀）；重复/内置预检按单元跳过；依赖先序、幂等、回滚、拒绝覆盖；reconcile 迁移旧整包联接
+  db.rs           SQLite（WAL）+ FTS5(trigram) 查询、详情、prefs、schema v5 迁移、元数据/批量导入/更新记录、技能/技能包类型、子技能简述表 skill_summaries
+  mounts.rs       挂载单元（根技能一条顶层联接；技能包按子技能逐个联接，冲突自动 <slug>-- 前缀）；重复/内置预检按单元跳过；依赖先序、幂等、回滚、拒绝覆盖；reconcile 迁移旧整包联接；reference_names_for_pack 计算 `/引用命令`
   probe.rs        只读探查内置/插件/已有技能 + 重复检测（规范化 SHA-256）+ 只读文档读取
   runtime_deps.rs 本机运行环境依赖探测（PATH/_deps/Python importlib.metadata/浏览器/账号）
   install.rs      文件夹/多 ZIP/GitHub 安全导入（zip-slip 拒绝、staging、批量、原子 rename、进度/取消观察者、重复副本去重）
@@ -88,7 +88,7 @@ npm run tauri dev          # 开发运行（无 Tauri 时可用 npm run dev 在�
 - **IPC 参数**：统一包成单个 `input` 结构（`invoke("cmd", { input: {...} })`），避免位置参数歧义。
 - **路径安全**：任何从 DB/输入来的路径用 `paths::canonicalize` + `paths::is_under(_, packs_root)` 校验；挂载名走 `paths::validate_mount_name`。**绝不对真实目录执行递归删除**。
 - **挂载**：按挂载单元（`collect_skill_units`）建联接——根目录含 `SKILL.md` 的条目创建 `<agent.path>/<slug>` 一条顶层联接；`SKILL.md` 都在子目录里的条目按子技能逐个创建 `<agent.path>/<子技能名>`（冲突时 `<slug>--…`），智能体才能在 `/` 菜单发现并引用；启用前按单元经 `probe` 检查内置/已有同名技能，命中则跳过该单元（`ToggleResult.skipped`、`mounted_links` 返回联接名）；启用是「依赖先序 + 失败回滚本次新建链接」；撤下先全量 preflight，只移除该包的自有联接（任意深度），遇到真实目录/外部链接整体拒绝；`mounts` 表由磁盘事实 `reconcile_mounts` 收敛（旧整包联接迁移为子技能联接、清理失效/重复联接、补齐缺失联接）。多目标操作对每个目标独立判定并汇总 `BatchResult`。
-- **SQLite**：所有查询在 `db.rs`；动态条件用 `params_from_iter(Vec<Value>)`，不要拼接用户输入；`query` ≥3 字符走 FTS5 trigram，1–2 字符走转义后的 `LIKE`。schema 版本 `user_version=4`；`init_schema` 不得提前写入 `user_version`，必须让 `migrate_schema` 能识别 V1 库并原地 `ALTER TABLE` 补列 + 重新分类。
+- **SQLite**：所有查询在 `db.rs`；动态条件用 `params_from_iter(Vec<Value>)`，不要拼接用户输入；`query` ≥3 字符走 FTS5 trigram，1–2 字符走转义后的 `LIKE`。schema 版本 `user_version=5`；`init_schema` 不得提前写入 `user_version`，必须让 `migrate_schema` 能识别旧库并原地 `ALTER TABLE` 补列、建 `skill_summaries` 并重新分类。子技能简述在 `skill_summaries(pack_slug, rel_dir)` 表里（`skills` 行每次扫描按包重建，不要把简述放到 `skills` 上）；SKILL.md 树显示剥离公共顶层目录（`src/lib/skillTree.ts`），只改显示不改 `relDir`。
 - **探查只读**：探查/文档读取只允许目标目录、`.system`、受控插件/连接器根；禁止添加任何修改/删除内置技能的命令。
 - **更新与网络**：技能更新源仅来自 DB 中登记的 `owner/repo_slug`（GitHub Atom + codeload zip）；应用更新下载 URL 必须通过 `https` + host 白名单 + 安全文件名校验；自动检查/自动下载默认关闭，由前端 UI 就绪空闲 5 秒后调用 `maybe_auto_update`，后端/启动路径不得主动联网。
 - **审计规则**：在 `audit.rs::RULES` 增加 `Rule` 并同步 SPEC §4.5 与测试；`SECRET_LITERAL` 摘录必须脱敏；单 `(rule, file)` 最多 8 条。

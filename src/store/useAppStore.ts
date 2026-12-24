@@ -224,6 +224,8 @@ interface AppStore {
   clearAgent: (agentId: string) => Promise<void>;
   rescan: () => Promise<void>;
   updateSummary: (summary: string) => Promise<boolean>;
+  updateSkillSummary: (skillId: string, summary: string) => Promise<boolean>;
+  importSkillSummaries: (packSlug: string, json: string) => Promise<MetadataImportResult | null>;
   updateSkillProfile: (input: SkillProfileInput) => Promise<boolean>;
   reclassifyAll: () => Promise<void>;
   installSkill: (input: InstallInput) => Promise<boolean>;
@@ -416,7 +418,7 @@ export const useAppStore = create<AppStore>((set, get) => {
   const store: AppStore = {
     booted: false,
     bootError: null,
-    version: "1.3.4",
+    version: "1.3.5",
     workspace: null,
     dataDir: "",
     agents: [],
@@ -836,6 +838,56 @@ export const useAppStore = create<AppStore>((set, get) => {
         set((s) => ({ pending: omitKey(s.pending, key) }));
         get().addToast("error", "保存失败", errorMessage(error));
         return false;
+      }
+    },
+
+    updateSkillSummary: async (skillId, summary) => {
+      const key = pendingKey("skillSummary", skillId);
+      if (get().pending[key]) return false;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const saved = await api.updateSkillSummary(skillId, summary);
+        const current = get();
+        set({
+          detail: current.detail
+            ? {
+                ...current.detail,
+                skills: current.detail.skills.map((item) =>
+                  item.id === saved.id ? { ...item, summary: saved.summary } : item,
+                ),
+              }
+            : current.detail,
+          doc: current.doc && current.doc.id === saved.id ? { ...current.doc, summary: saved.summary } : current.doc,
+        });
+        get().addToast("success", saved.summary ? "简要中文描述已保存" : "已清除简要中文描述");
+        return true;
+      } catch (error) {
+        get().addToast("error", "保存简要描述失败", errorMessage(error));
+        return false;
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    importSkillSummaries: async (packSlug, json) => {
+      const key = pendingKey("skillSummariesImport", packSlug);
+      if (get().pending[key]) return null;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const result = await api.importSkillSummaries(packSlug, json);
+        const failed = result.failed.length;
+        get().addToast(
+          failed ? "info" : "success",
+          failed ? `部分简述未导入（${failed} 条失败）` : "子技能简述已导入",
+          `已更新 ${result.succeeded.length} 条${failed ? `；${result.failed.slice(0, 3).map((item) => `${item.slug}：${item.error.message}`).join("；")}` : ""}`,
+        );
+        await get().refreshDetail();
+        return result;
+      } catch (error) {
+        get().addToast("error", "导入子技能简述失败", errorMessage(error));
+        return null;
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
       }
     },
 

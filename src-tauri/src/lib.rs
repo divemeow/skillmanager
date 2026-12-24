@@ -175,6 +175,8 @@ pub fn run() {
             commands::add_category,
             commands::rename_category,
             commands::delete_category,
+            commands::update_skill_summary,
+            commands::import_skill_summaries,
             commands::probe_source_metadata,
             commands::import_skill_metadata,
             commands::read_metadata_file,
