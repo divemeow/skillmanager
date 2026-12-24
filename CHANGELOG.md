@@ -24,6 +24,7 @@
 - `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；`cargo test` 104 passed / 0 failed / 2 ignored（新增 schema v5 迁移、简述保存/长度校验/重扫保留、简述批量导入失败隔离、`reference_names_for_pack`、`list_packs` 新字段测试）。
 - 发布产物：`skillmanager.exe` 12,734,464 bytes；`SkillManager_1.3.5_x64-setup.exe` 6,310,062 bytes（SHA-256 `e79cf446ff12243abae3c8bdc5174ea9c5025fc6838354c020dcd353bdb07d75`）；`SkillManager_1.3.5_x64-portable.zip` 5,694,185 bytes（SHA-256 `73a4f924cecc80cf9875dfa56b0e353d3160811aee1f7caff2711cb2e94de0e7`）；`RELEASE_CHAIN_OK version=1.3.5`；构建后 exe/安装器扫描无本机用户名路径。
 - 真实 release exe 隔离验证 `VERIFY_135_OK`：SKILL.md 子技能树剥离公共 `skills/` 层（Superpowers 顶层 15 个子技能；Skills for Real Engineers 顶层为 `engineering` 等分类，展开后 `/ask-matt`）、简述编辑/保存/重扫保留/树行显示、复制 `/引用命令` 与单条/全部简述提示词 toast、批量导入简述成功与失败隔离、批量元数据对话框条目勾选与「缺概述/缺来源/信息不全」快捷按钮、提示词仓库链接与缺失标注及「重写已有内容」开关。
+- 本机 `D:\APP\SkillManager` 应用内更新实测（v1.3.4 → v1.3.5，`UPDATE_TEST_OK`）：经「设置 → 应用更新」检查到 v1.3.5、后台任务下载安装器并「退出并安装」静默升级（首次下载经代理较慢超时，重试成功）；更新后 exe/界面版本均为 `1.3.5`，首次启动数据库原地升级到 schema v5（新增 `skill_summaries`），`superpowers` 的 SKILL.md 树顶层 15 个子技能与 `/brainstorming` 引用正常，批量元数据对话框出现勾选列表；`data/skillmanager.db` 保留 7 个技能/技能包记录，技能库 1,319 个文件哈希全部不变。
 
 ## 1.3.4 - 2026-12-24
 
