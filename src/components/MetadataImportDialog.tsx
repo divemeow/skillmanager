@@ -105,7 +105,7 @@ export default function MetadataImportDialog() {
             批量导入元数据
           </span>
         }
-        description={'粘贴 AI 按提示词生成的 JSON，或读取 .json 文件；支持单个对象、对象数组或 {"skills":[...]}。只更新提供的字段，未提供的字段保持不变，未知 slug 或无效条目会单独列出。'}
+        description={'粘贴 AI 按提示词生成的 JSON，或读取 .json 文件；可以是单个对象、对象数组或 {"skills":[...]}。只更新你给出的字段，没给的保持原样；未知 slug 或无效条目会单独列出。'}
       >
         <div className="space-y-3.5">
           <div className="flex flex-wrap items-center gap-2">

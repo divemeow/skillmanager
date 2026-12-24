@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::agents::AgentDef;
 use crate::error::{AppError, AppResult};
 use crate::models::{BatchFailure, BatchResult, ClearResult, DuplicateSkip, ToggleResult};
-use crate::paths::{is_under, norm_key, simplify_path, validate_mount_name};
+use crate::paths::{is_under, norm_key, same_path, simplify_path, validate_mount_name};
 use crate::probe;
 
 const REPARSE_POINT_ATTR: u32 = 0x400;
@@ -307,6 +307,227 @@ fn pack_root_dir(packs_root: &Path, slug: &str) -> AppResult<PathBuf> {
     Ok(dir)
 }
 
+// ---------------------------------------------------------------------------
+// Skill units (V1.3.4 §19): one link per skill directory agents can discover
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct SkillUnit {
+    /// `.` for a bundle root that directly contains SKILL.md, else the forward-slash relative path.
+    rel_dir: String,
+    default_name: String,
+    target: PathBuf,
+}
+
+const UNIT_SKIP_DIRS: &[&str] = &[".git", "node_modules", "__macosx", ".github", ".ds_store"];
+const UNIT_MAX_DEPTH: usize = 8;
+const UNIT_MAX_VISITED: usize = 2000;
+
+fn direct_skill_md(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut names: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    names.sort();
+    names.into_iter().find(|path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().eq_ignore_ascii_case("skill.md"))
+            .unwrap_or(false)
+            && std::fs::symlink_metadata(path)
+                .map(|meta| meta.file_type().is_file())
+                .unwrap_or(false)
+    })
+}
+
+fn collect_nested_units(
+    dir: &Path,
+    pack_dir: &Path,
+    depth: usize,
+    visited: &mut usize,
+    out: &mut Vec<SkillUnit>,
+) {
+    if depth == 0 || *visited >= UNIT_MAX_VISITED {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() || file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if UNIT_SKIP_DIRS.contains(&name.to_ascii_lowercase().as_str()) {
+            continue;
+        }
+        children.push((name, entry.path()));
+    }
+    children.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, path) in children {
+        if *visited >= UNIT_MAX_VISITED {
+            break;
+        }
+        *visited += 1;
+        if direct_skill_md(&path).is_some() {
+            let rel_dir = path
+                .strip_prefix(pack_dir)
+                .map(|rel| {
+                    rel.components()
+                        .map(|component| component.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_default();
+            if !rel_dir.is_empty() {
+                out.push(SkillUnit {
+                    rel_dir,
+                    default_name: name,
+                    target: std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()),
+                });
+            }
+        }
+        collect_nested_units(&path, pack_dir, depth - 1, visited, out);
+    }
+}
+
+/// Lists the directories inside a pack that an agent can discover as skills: the pack root
+/// when it directly contains SKILL.md, plus every nested directory that directly contains one.
+fn collect_skill_units(packs_root: &Path, slug: &str) -> AppResult<Vec<SkillUnit>> {
+    let pack_dir = pack_root_dir(packs_root, slug)?;
+    let mut units = Vec::new();
+    if direct_skill_md(&pack_dir).is_some() {
+        units.push(SkillUnit {
+            rel_dir: ".".to_string(),
+            default_name: slug.to_string(),
+            target: pack_dir.clone(),
+        });
+    }
+    let mut nested = Vec::new();
+    let mut visited = 0usize;
+    collect_nested_units(
+        &pack_dir,
+        &pack_dir,
+        UNIT_MAX_DEPTH,
+        &mut visited,
+        &mut nested,
+    );
+    nested.sort_by(|a, b| a.rel_dir.cmp(&b.rel_dir));
+    units.extend(nested);
+    Ok(units)
+}
+
+/// Finds an own link in `agent_root` that already points at `target` (any link name).
+fn find_link_to_target(agent_root: &Path, target: &Path, packs_root: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(agent_root).ok()?;
+    let mut matches: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let link = entry.path();
+        if !is_link_like(&link) {
+            continue;
+        }
+        let Some(link_target) = read_link_target(&link) else {
+            continue;
+        };
+        if !is_own_target(&link_target, packs_root) {
+            continue;
+        }
+        let canonical = std::fs::canonicalize(&link_target).unwrap_or(link_target);
+        if same_path(&canonical, target) {
+            matches.push((entry.file_name().to_string_lossy().to_string(), link));
+        }
+    }
+    matches.sort_by(|a, b| a.0.cmp(&b.0));
+    matches.into_iter().next().map(|(_, link)| link)
+}
+
+fn candidate_unit_names(slug: &str, unit: &SkillUnit) -> Vec<String> {
+    if unit.rel_dir == "." {
+        return vec![slug.to_string()];
+    }
+    let base = crate::scanner::sanitize_mount_candidate(&unit.default_name);
+    let mut names: Vec<String> = Vec::new();
+    let mut push = |raw: String| {
+        let trimmed: String = raw.chars().take(120).collect();
+        let name = trimmed.trim_end_matches(['.', ' ', '-']).to_string();
+        if !name.is_empty() && validate_mount_name(&name).is_ok() && !names.contains(&name) {
+            names.push(name);
+        }
+    };
+    push(base.clone());
+    push(format!("{slug}--{base}"));
+    if let Some((parent, _)) = unit.rel_dir.rsplit_once('/') {
+        if let Some(parent_name) = parent.rsplit('/').next() {
+            if !parent_name.is_empty() && parent_name != "." && parent_name != "skills" {
+                push(format!("{slug}--{parent_name}--{base}"));
+            }
+        }
+    }
+    for index in 2..=20 {
+        push(format!("{slug}--{base}-{index}"));
+    }
+    names
+}
+
+/// Picks the link name for a nested sub-skill unit: the plain directory name when free, else a
+/// `<slug>--…` qualified name. Root units always use the pack slug (conflicts surface as CONFLICT).
+fn pick_unit_link_name(
+    agent_root: &Path,
+    packs_root: &Path,
+    slug: &str,
+    unit: &SkillUnit,
+) -> Option<String> {
+    for name in candidate_unit_names(slug, unit) {
+        let link = agent_root.join(&name);
+        if !path_exists_no_follow(&link) {
+            return Some(name);
+        }
+        if is_link_like(&link) {
+            if let Some(existing) = read_link_target(&link) {
+                if is_own_target(&existing, packs_root) {
+                    let canonical = std::fs::canonicalize(&existing).unwrap_or(existing);
+                    if same_path(&canonical, &unit.target) {
+                        return Some(name);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn unit_duplicate(
+    packs_root: &Path,
+    slug: &str,
+    unit: &SkillUnit,
+    probe_result: &crate::models::AgentProbe,
+) -> Option<DuplicateSkip> {
+    if unit.rel_dir == "." {
+        probe::find_duplicate_for_pack(packs_root, slug, probe_result)
+    } else {
+        probe::find_duplicate_for_subskill(packs_root, slug, &unit.rel_dir, probe_result)
+    }
+}
+
+fn rollback_created_links(
+    conn: &Connection,
+    packs_root: &Path,
+    created_links: &[PathBuf],
+    newly_added: &[String],
+    agent_id: &str,
+) {
+    for prev in created_links.iter().rev() {
+        let _ = remove_own_link(prev, packs_root);
+    }
+    for added in newly_added {
+        let _ = conn.execute(
+            "DELETE FROM mounts WHERE pack_slug = ?1 AND agent_id = ?2",
+            params![added, agent_id],
+        );
+    }
+}
+
 fn enable_pack(
     conn: &mut Connection,
     agents: &[AgentDef],
@@ -327,16 +548,41 @@ fn enable_pack(
         )));
     }
     let probe_result = probe::probe_agent(conn, agent, Some(packs_root));
-    // Check the requested unit first: if it is builtin/existing on this agent, do nothing.
-    if let Some(dup) = probe::find_duplicate_for_pack(packs_root, slug, &probe_result) {
-        return Ok(ToggleResult {
-            pack_slug: slug.to_string(),
-            agent_id: agent_id.to_string(),
-            enabled: false,
-            added_packs: Vec::new(),
-            warnings: Vec::new(),
-            skipped: vec![dup],
-        });
+
+    // Pre-check the requested pack: when none of its skill units can be mounted (every unit is
+    // already linked or blocked by a builtin/existing duplicate), report the duplicates and do
+    // not mount dependencies either.
+    {
+        let requested_units = collect_skill_units(packs_root, slug)?;
+        let mut all_blocked = !requested_units.is_empty();
+        let mut pre_skipped: Vec<DuplicateSkip> = Vec::new();
+        for unit in &requested_units {
+            let already_linked = if agent_path.is_dir() {
+                let root = std::fs::canonicalize(&agent_path)?;
+                find_link_to_target(&root, &unit.target, packs_root).is_some()
+            } else {
+                false
+            };
+            if already_linked {
+                all_blocked = false;
+                continue;
+            }
+            match unit_duplicate(packs_root, slug, unit, &probe_result) {
+                Some(dup) => pre_skipped.push(dup),
+                None => all_blocked = false,
+            }
+        }
+        if all_blocked && !pre_skipped.is_empty() {
+            return Ok(ToggleResult {
+                pack_slug: slug.to_string(),
+                agent_id: agent_id.to_string(),
+                enabled: false,
+                added_packs: Vec::new(),
+                warnings: Vec::new(),
+                skipped: pre_skipped,
+                mounted_links: Vec::new(),
+            });
+        }
     }
 
     let order = closure_order(conn, slug)?;
@@ -347,68 +593,103 @@ fn enable_pack(
     let mut newly_added: Vec<String> = Vec::new();
     let mut skipped: Vec<DuplicateSkip> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
+    let mut linked_packs: Vec<String> = Vec::new();
+    let mut mounted_links: Vec<String> = Vec::new();
 
     for current in &order {
         validate_pack_slug(current)?;
-        let target = pack_root_dir(packs_root, current)
+        let units = collect_skill_units(packs_root, current)
             .map_err(|e| e.with_detail(format!("启用 {slug} 的依赖 {current} 时失败")))?;
-
-        // Dependencies that are already provided by builtin/plugin/existing skills on this
-        // agent are treated as satisfied: skip the link, keep enabling the main skill.
-        if current != slug {
-            if let Some(dup) = probe::find_duplicate_for_pack(packs_root, current, &probe_result) {
+        let mut linked_this_pack = false;
+        for unit in &units {
+            // Already linked to this exact unit (any name, including a qualified one): reuse it.
+            if let Some(existing_link) = find_link_to_target(&agent_root, &unit.target, packs_root)
+            {
+                linked_this_pack = true;
+                if current == slug {
+                    if let Some(name) = existing_link.file_name() {
+                        mounted_links.push(name.to_string_lossy().to_string());
+                    }
+                }
+                continue;
+            }
+            if let Some(dup) = unit_duplicate(packs_root, current, unit, &probe_result) {
                 skipped.push(dup);
                 continue;
             }
-        }
-
-        let link = agent_root.join(current);
-        let parent_ok = link
-            .parent()
-            .map(|p| crate::paths::same_path(p, &agent_root))
-            .unwrap_or(false);
-        if !parent_ok {
-            for prev in created_links.iter().rev() {
-                let _ = remove_own_link(prev, packs_root);
-            }
-            for added in &newly_added {
-                let _ = conn.execute(
-                    "DELETE FROM mounts WHERE pack_slug = ?1 AND agent_id = ?2",
-                    params![added, agent_id],
-                );
-            }
-            return Err(AppError::path_escape("挂载路径越过了智能体目录"));
-        }
-        let already = is_mounted(conn, current, agent_id)?;
-        match ensure_link(&link, &target, packs_root) {
-            Ok(created) => {
-                if created {
-                    created_links.push(link);
+            let name = if unit.rel_dir == "." {
+                // Root skills keep the fixed `<slug>` link; conflicts surface as CONFLICT below.
+                current.clone()
+            } else {
+                match pick_unit_link_name(&agent_root, packs_root, current, unit) {
+                    Some(name) => name,
+                    None => {
+                        warnings.push(format!(
+                            "技能 {current} 的子技能 {} 在目标目录中没有可用名称，已跳过",
+                            unit.default_name
+                        ));
+                        continue;
+                    }
                 }
+            };
+            let link = agent_root.join(&name);
+            let parent_ok = link
+                .parent()
+                .map(|p| same_path(p, &agent_root))
+                .unwrap_or(false);
+            if !parent_ok {
+                rollback_created_links(conn, packs_root, &created_links, &newly_added, agent_id);
+                return Err(AppError::path_escape("挂载路径越过了智能体目录"));
             }
-            Err(err) => {
-                for prev in created_links.iter().rev() {
-                    let _ = remove_own_link(prev, packs_root);
+            match ensure_link(&link, &unit.target, packs_root) {
+                Ok(created) => {
+                    if created {
+                        created_links.push(link);
+                    }
+                    linked_this_pack = true;
+                    if current == slug {
+                        mounted_links.push(name);
+                    }
                 }
-                for added in &newly_added {
-                    let _ = conn.execute(
-                        "DELETE FROM mounts WHERE pack_slug = ?1 AND agent_id = ?2",
-                        params![added, agent_id],
+                Err(err) => {
+                    rollback_created_links(
+                        conn,
+                        packs_root,
+                        &created_links,
+                        &newly_added,
+                        agent_id,
                     );
+                    return Err(err.with_detail(format!(
+                        "技能 {current}，目标 {}（已回滚本次新启用的链接）",
+                        simplify_path(&agent_root.join(&name))
+                    )));
                 }
-                return Err(err.with_detail(format!(
-                    "技能 {current}，目标 {}（已回滚本次新启用的链接）",
-                    simplify_path(&agent_root.join(current))
-                )));
             }
         }
-        if !already {
-            conn.execute(
-                "INSERT OR IGNORE INTO mounts(pack_slug, agent_id, mounted_at) VALUES (?1, ?2, ?3)",
-                params![current, agent_id, now_string()],
-            )?;
-            newly_added.push(current.clone());
+        if linked_this_pack {
+            linked_packs.push(current.clone());
+            let already = is_mounted(conn, current, agent_id)?;
+            if !already {
+                conn.execute(
+                    "INSERT OR IGNORE INTO mounts(pack_slug, agent_id, mounted_at) VALUES (?1, ?2, ?3)",
+                    params![current, agent_id, now_string()],
+                )?;
+                newly_added.push(current.clone());
+            }
         }
+    }
+
+    if !linked_packs.iter().any(|pack| pack == slug) {
+        rollback_created_links(conn, packs_root, &created_links, &newly_added, agent_id);
+        return Ok(ToggleResult {
+            pack_slug: slug.to_string(),
+            agent_id: agent_id.to_string(),
+            enabled: false,
+            added_packs: Vec::new(),
+            warnings,
+            skipped,
+            mounted_links: Vec::new(),
+        });
     }
 
     for added in &newly_added {
@@ -424,6 +705,7 @@ fn enable_pack(
         added_packs: newly_added,
         warnings,
         skipped,
+        mounted_links,
     })
 }
 
@@ -466,61 +748,25 @@ fn disable_pack(
     let mut candidates: Vec<(PathBuf, PathBuf)> = Vec::new(); // (link, target)
     if agent_path.is_dir() {
         let agent_root = std::fs::canonicalize(&agent_path)?;
-        let top_link = agent_root.join(slug);
-        if path_exists_no_follow(&top_link) {
-            if !is_link_like(&top_link) {
-                return Err(AppError::conflict(format!(
-                    "目标位置是真实文件或目录，拒绝删除：{}",
-                    simplify_path(&top_link)
-                ))
-                .with_detail(format!("技能 {slug} 未从该目标撤下")));
-            }
-            let target = read_link_target(&top_link).ok_or_else(|| {
-                AppError::conflict(format!(
-                    "无法识别链接指向，拒绝删除：{}",
-                    simplify_path(&top_link)
-                ))
-            })?;
-            if !is_own_target(&target, packs_root) {
-                return Err(AppError::conflict(format!(
-                    "目标位置是外部链接，拒绝删除：{}",
-                    simplify_path(&top_link)
-                )));
-            }
-            candidates.push((top_link, target));
-            // Also clean legacy per-subskill own links belonging to this pack.
-            if let Ok(entries) = std::fs::read_dir(&agent_root) {
-                for entry in entries.flatten() {
-                    let link = entry.path();
-                    if link == agent_root.join(slug) || !is_link_like(&link) {
-                        continue;
-                    }
-                    let Some(target) = read_link_target(&link) else {
-                        continue;
-                    };
-                    if pack_slug_from_target(&target, packs_root).as_deref() == Some(slug) {
-                        candidates.push((link, target));
-                    }
+        if let Ok(entries) = std::fs::read_dir(&agent_root) {
+            for entry in entries.flatten() {
+                let link = entry.path();
+                if !is_link_like(&link) {
+                    continue;
                 }
-            }
-        } else {
-            // No top-level link; still clean up legacy per-subskill own links for this pack.
-            if let Ok(entries) = std::fs::read_dir(&agent_root) {
-                for entry in entries.flatten() {
-                    let link = entry.path();
-                    if !is_link_like(&link) {
-                        continue;
-                    }
-                    let Some(target) = read_link_target(&link) else {
-                        continue;
-                    };
-                    if pack_slug_from_target(&target, packs_root).as_deref() == Some(slug) {
-                        candidates.push((link, target));
-                    }
+                let Some(target) = read_link_target(&link) else {
+                    continue;
+                };
+                if !is_own_target(&target, packs_root) {
+                    continue;
+                }
+                if pack_slug_from_target(&target, packs_root).as_deref() == Some(slug) {
+                    candidates.push((link, target));
                 }
             }
         }
     }
+    candidates.sort_by(|a, b| a.0.cmp(&b.0));
     // Preflight everything before mutating anything.
     for (link, _) in &candidates {
         preflight_removable(link, packs_root)
@@ -532,7 +778,7 @@ fn disable_pack(
             Ok(true) => removed.push((link.clone(), target.clone())),
             Ok(false) => {}
             Err(err) => {
-                for (prev_link, prev_target) in &removed {
+                for (prev_link, prev_target) in removed.iter().rev() {
                     let _ = ensure_link(prev_link, prev_target, packs_root);
                 }
                 return Err(err);
@@ -550,6 +796,7 @@ fn disable_pack(
         added_packs: Vec::new(),
         warnings: Vec::new(),
         skipped: Vec::new(),
+        mounted_links: Vec::new(),
     })
 }
 
@@ -670,8 +917,10 @@ pub fn clear_agent(
     Ok(result)
 }
 
-/// Reconciles mounts from disk into the `mounts` table, migrates V1.0 per-subskill own
-/// links into one top-level link per skill, then ensures every mounted skill has its link.
+/// Reconciles mounts from disk into the `mounts` table (V1.3.4 §19.2). Own links that point at
+/// a current skill unit are kept; legacy top-level links of packs without a root SKILL.md are
+/// migrated to per-sub-skill links; stale and duplicate own links are removed; missing unit
+/// links of mounted packs are restored.
 pub fn reconcile_mounts(
     conn: &mut Connection,
     agents: &[AgentDef],
@@ -686,19 +935,23 @@ pub fn reconcile_mounts(
     };
 
     let mut warnings = Vec::new();
-    let mut per_agent: Vec<(String, HashMap<String, Vec<PathBuf>>)> = Vec::new();
+    let mut unit_cache: HashMap<String, Vec<SkillUnit>> = HashMap::new();
+    let mut mounted_rows: Vec<(String, String)> = Vec::new();
 
     for agent in agents {
         let dir = agent.path_buf();
         if !dir.is_dir() {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(agent_root) = std::fs::canonicalize(&dir) else {
             continue;
         };
-        let mut found: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        let Ok(entries) = std::fs::read_dir(&agent_root) else {
+            continue;
+        };
+
+        let mut own_links: Vec<(String, PathBuf, PathBuf)> = Vec::new();
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
             let link = entry.path();
             if !is_link_like(&link) {
                 continue;
@@ -709,62 +962,173 @@ pub fn reconcile_mounts(
             if !is_own_target(&target, packs_root) {
                 continue;
             }
+            let canonical = std::fs::canonicalize(&target).unwrap_or(target);
+            let name = entry.file_name().to_string_lossy().to_string();
+            own_links.push((name, link, canonical));
+        }
+        own_links.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut per_pack: HashMap<String, Vec<(String, PathBuf, PathBuf)>> = HashMap::new();
+        let mut legacy_bundle: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        let mut stale: Vec<PathBuf> = Vec::new();
+
+        for (name, link, target) in own_links {
             let Some(pack_slug) = pack_slug_from_target(&target, packs_root) else {
                 continue;
             };
             if !known_packs.contains(&pack_slug) {
                 continue;
             }
-            let slot = found.entry(pack_slug.clone()).or_default();
-            if name != pack_slug {
-                // Legacy V1.0 per-subskill link, to be removed after the top-level link exists.
-                slot.push(link);
+            let units = unit_cache
+                .entry(pack_slug.clone())
+                .or_insert_with(|| collect_skill_units(packs_root, &pack_slug).unwrap_or_default());
+            if units.iter().any(|unit| same_path(&unit.target, &target)) {
+                per_pack
+                    .entry(pack_slug)
+                    .or_default()
+                    .push((name, link, target));
+                continue;
+            }
+            let pack_dir_canon = std::fs::canonicalize(packs_root.join(&pack_slug))
+                .unwrap_or_else(|_| packs_root.join(&pack_slug));
+            let has_root_unit = units.iter().any(|unit| unit.rel_dir == ".");
+            if !has_root_unit && same_path(&target, &pack_dir_canon) {
+                legacy_bundle.entry(pack_slug).or_default().push(link);
+            } else {
+                stale.push(link);
             }
         }
-        if !found.is_empty() {
-            per_agent.push((agent.id.clone(), found));
-        }
-    }
 
-    let mut mounted_rows: Vec<(String, String)> = Vec::new();
-    for (agent_id, packs) in &per_agent {
-        let Ok(agent) = find_agent(agents, agent_id) else {
-            continue;
-        };
-        let Ok(agent_root) = std::fs::canonicalize(agent.path_buf()) else {
-            continue;
-        };
-        let mut slugs: Vec<&String> = packs.keys().collect();
+        for link in &stale {
+            match remove_own_link(link, packs_root) {
+                Ok(true) => warnings.push(format!(
+                    "{}：已移除失效的技能联接 {}",
+                    agent.label,
+                    simplify_path(link)
+                )),
+                Ok(false) => {}
+                Err(err) => warnings.push(format!(
+                    "{}：清理失效联接失败 {}（{}）",
+                    agent.label,
+                    simplify_path(link),
+                    err.message
+                )),
+            }
+        }
+
+        let mut slugs: Vec<String> = per_pack.keys().cloned().collect();
+        for slug in legacy_bundle.keys() {
+            if !per_pack.contains_key(slug) {
+                slugs.push(slug.clone());
+            }
+        }
         slugs.sort();
+
         for slug in slugs {
-            let old_links = &packs[slug];
-            validate_pack_slug(slug).ok();
-            let target = packs_root.join(slug);
-            let link = agent_root.join(slug);
-            match ensure_link(&link, &target, packs_root) {
-                Ok(_) => {
-                    for old in old_links {
-                        if let Err(err) = remove_own_link(old, packs_root) {
+            let units = unit_cache.get(&slug).cloned().unwrap_or_default();
+            let mut migrated_legacy = false;
+            if let Some(old_links) = legacy_bundle.get(&slug) {
+                for link in old_links {
+                    match remove_own_link(link, packs_root) {
+                        Ok(true) => {
+                            migrated_legacy = true;
                             warnings.push(format!(
-                                "{}：清理旧子技能链接失败 {}（{}）",
+                                "{}：已将旧整包联接 {} 迁移为子技能联接",
                                 agent.label,
-                                simplify_path(old),
-                                err.message
+                                simplify_path(link)
                             ));
                         }
+                        Ok(false) => {}
+                        Err(err) => warnings.push(format!(
+                            "{}：移除旧整包联接失败 {}（{}）",
+                            agent.label,
+                            simplify_path(link),
+                            err.message
+                        )),
                     }
-                    mounted_rows.push((slug.clone(), agent.id.clone()));
                 }
-                Err(err) => {
-                    if !old_links.is_empty() {
-                        // Old links still work; keep the pack marked as mounted and warn.
-                        mounted_rows.push((slug.clone(), agent.id.clone()));
+            }
+
+            // Keep one link per unit: prefer the default candidate names, then name order.
+            let mut ranked: Vec<(usize, String, &PathBuf, String)> = Vec::new();
+            if let Some(links) = per_pack.get(&slug) {
+                for (name, link, target) in links {
+                    let target_key = norm_key(target);
+                    let rank = units
+                        .iter()
+                        .find(|unit| norm_key(&unit.target) == target_key)
+                        .map(|unit| {
+                            let candidates = candidate_unit_names(&slug, unit);
+                            candidates
+                                .iter()
+                                .position(|candidate| candidate == name)
+                                .unwrap_or(candidates.len())
+                        })
+                        .unwrap_or(usize::MAX);
+                    ranked.push((rank, name.clone(), link, target_key));
+                }
+            }
+            ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let mut kept_targets: HashSet<String> = HashSet::new();
+            for (_, _, link, target_key) in ranked {
+                if kept_targets.insert(target_key) {
+                    continue;
+                }
+                match remove_own_link(link, packs_root) {
+                    Ok(true) => warnings.push(format!(
+                        "{}：已清理重复的技能联接 {}",
+                        agent.label,
+                        simplify_path(link)
+                    )),
+                    Ok(false) => {}
+                    Err(err) => warnings.push(format!(
+                        "{}：清理重复联接失败 {}（{}）",
+                        agent.label,
+                        simplify_path(link),
+                        err.message
+                    )),
+                }
+            }
+
+            let mut has_link = !kept_targets.is_empty();
+            for unit in &units {
+                if kept_targets.contains(&norm_key(&unit.target)) {
+                    continue;
+                }
+                if find_link_to_target(&agent_root, &unit.target, packs_root).is_some() {
+                    has_link = true;
+                    continue;
+                }
+                let name = if unit.rel_dir == "." {
+                    slug.clone()
+                } else {
+                    match pick_unit_link_name(&agent_root, packs_root, &slug, unit) {
+                        Some(name) => name,
+                        None => {
+                            warnings.push(format!(
+                                "{}：技能 {slug} 的子技能 {} 找不到可用挂载名，已跳过",
+                                agent.label, unit.default_name
+                            ));
+                            continue;
+                        }
                     }
-                    warnings.push(format!(
-                        "{}：恢复技能 {slug} 的挂载失败（{}）",
-                        agent.label, err.message
-                    ));
+                };
+                match ensure_link(&agent_root.join(&name), &unit.target, packs_root) {
+                    Ok(_) => has_link = true,
+                    Err(err) => warnings.push(format!(
+                        "{}：恢复技能 {slug} 的子技能 {} 挂载失败（{}）",
+                        agent.label, unit.default_name, err.message
+                    )),
                 }
+            }
+            if migrated_legacy && !has_link {
+                warnings.push(format!(
+                    "{}：技能 {slug} 的旧整包联接无法迁移（没有可挂载的子技能）",
+                    agent.label
+                ));
+            }
+            if has_link {
+                mounted_rows.push((slug, agent.id.clone()));
             }
         }
     }
@@ -782,20 +1146,6 @@ pub fn reconcile_mounts(
             }
         }
         tx.commit()?;
-    }
-
-    // Ensure already-mounted skills have top-level links (e.g. after scan/updates).
-    for (pack, agent_id) in &mounted_rows {
-        let Ok(agent) = find_agent(agents, agent_id) else {
-            continue;
-        };
-        let Ok(agent_root) = std::fs::canonicalize(agent.path_buf()) else {
-            continue;
-        };
-        let link = agent_root.join(pack);
-        if let Err(err) = ensure_link(&link, &packs_root.join(pack), packs_root) {
-            warnings.push(format!("同步已挂载技能 {pack} 失败：{}", err.message));
-        }
     }
 
     Ok(warnings)
@@ -955,12 +1305,12 @@ mod tests {
     }
 
     #[test]
-    fn enable_mounts_single_top_level_dir_with_dependency_and_is_idempotent() {
+    fn enable_mounts_root_skill_as_single_top_link_with_dependency_and_is_idempotent() {
         let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let packs = tmp.path().join("vault").join("_packs");
-        write_skill(&packs, "alpha", "skills/hello", "alpha-hello", "# hello");
-        write_skill(&packs, "beta", "skills/helper", "beta-helper", "# helper");
+        write_skill(&packs, "alpha", ".", "alpha", "# alpha");
+        write_skill(&packs, "beta", ".", "beta", "# beta");
         let packs_canon = std::fs::canonicalize(&packs).unwrap();
         let mut conn = setup_db(&packs);
         conn.execute(
@@ -978,7 +1328,8 @@ mod tests {
             first.added_packs,
             vec!["beta".to_string(), "alpha".to_string()]
         );
-        // One directory link per top-level skill, not one per subskill.
+        assert_eq!(first.mounted_links, vec!["alpha".to_string()]);
+        // A pack with a root SKILL.md still creates one top-level link.
         let entries: Vec<String> = std::fs::read_dir(&agent_root)
             .unwrap()
             .flatten()
@@ -987,33 +1338,208 @@ mod tests {
         assert_eq!(entries.len(), 2, "entries={entries:?}");
         assert!(is_link_like(&agent_root.join("alpha")));
         assert!(is_link_like(&agent_root.join("beta")));
-        assert!(agent_root
-            .join("alpha")
-            .join("skills")
-            .join("hello")
-            .join("SKILL.md")
-            .is_file());
+        assert!(agent_root.join("alpha").join("SKILL.md").is_file());
         assert!(!agent_root.join("alpha-hello").exists());
 
         let second =
             set_pack_enabled(&mut conn, &agents, &packs_canon, "alpha", "agent0", true).unwrap();
         assert!(second.added_packs.is_empty());
+        assert_eq!(second.mounted_links, vec!["alpha".to_string()]);
 
         let off =
             set_pack_enabled(&mut conn, &agents, &packs_canon, "alpha", "agent0", false).unwrap();
         assert!(!off.enabled);
         assert!(!path_exists_no_follow(&agent_root.join("alpha")));
-        assert!(packs
-            .join("alpha")
-            .join("skills")
-            .join("hello")
-            .join("SKILL.md")
-            .is_file());
+        assert!(packs.join("alpha").join("SKILL.md").is_file());
         assert!(is_link_like(&agent_root.join("beta")));
 
         let off_again =
             set_pack_enabled(&mut conn, &agents, &packs_canon, "alpha", "agent0", false).unwrap();
         assert!(!off_again.enabled);
+    }
+
+    fn link_names_in(root: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn enable_mounts_bundle_subskills_as_individual_links() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let packs = tmp.path().join("vault").join("_packs");
+        // Bundle without a root SKILL.md: nested skills at two depths.
+        write_skill(&packs, "bundle", "skills/one", "one", "# one");
+        write_skill(&packs, "bundle", "skills/group/two", "two", "# two");
+        // Single-skill pack whose only SKILL.md is nested: mounted by its sub-skill name too.
+        write_skill(&packs, "nested-single", "skills/only", "only", "# only");
+        let packs_canon = std::fs::canonicalize(&packs).unwrap();
+        let mut conn = setup_db(&packs);
+        let agents = test_agents(tmp.path(), 1);
+        let agent_root = PathBuf::from(&agents[0].path);
+
+        let result =
+            set_pack_enabled(&mut conn, &agents, &packs_canon, "bundle", "agent0", true).unwrap();
+        assert!(result.enabled);
+        assert_eq!(
+            link_names_in(&agent_root),
+            vec!["one".to_string(), "two".to_string()]
+        );
+        let mut links = result.mounted_links.clone();
+        links.sort();
+        assert_eq!(links, vec!["one".to_string(), "two".to_string()]);
+        // Agents discover a skill at <target>/<name>/SKILL.md.
+        assert!(agent_root.join("one").join("SKILL.md").is_file());
+        assert!(agent_root.join("two").join("SKILL.md").is_file());
+        assert!(!path_exists_no_follow(&agent_root.join("bundle")));
+
+        let again =
+            set_pack_enabled(&mut conn, &agents, &packs_canon, "bundle", "agent0", true).unwrap();
+        assert!(again.enabled);
+        assert!(again.added_packs.is_empty());
+        assert_eq!(link_names_in(&agent_root), vec!["one", "two"]);
+
+        let single = set_pack_enabled(
+            &mut conn,
+            &agents,
+            &packs_canon,
+            "nested-single",
+            "agent0",
+            true,
+        )
+        .unwrap();
+        assert!(single.enabled);
+        assert_eq!(single.mounted_links, vec!["only".to_string()]);
+        assert!(agent_root.join("only").join("SKILL.md").is_file());
+        assert!(!path_exists_no_follow(&agent_root.join("nested-single")));
+
+        let off =
+            set_pack_enabled(&mut conn, &agents, &packs_canon, "bundle", "agent0", false).unwrap();
+        assert!(!off.enabled);
+        assert_eq!(link_names_in(&agent_root), vec!["only".to_string()]);
+        assert!(packs.join("bundle/skills/one/SKILL.md").is_file());
+        assert!(packs.join("bundle/skills/group/two/SKILL.md").is_file());
+
+        let off_single = set_pack_enabled(
+            &mut conn,
+            &agents,
+            &packs_canon,
+            "nested-single",
+            "agent0",
+            false,
+        )
+        .unwrap();
+        assert!(!off_single.enabled);
+        assert!(link_names_in(&agent_root).is_empty());
+    }
+
+    #[test]
+    fn cross_bundle_same_subskill_name_gets_qualified_link() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let packs = tmp.path().join("vault").join("_packs");
+        write_skill(&packs, "aa", "skills/shared", "shared", "# shared by aa");
+        write_skill(&packs, "bb", "skills/shared", "shared", "# shared by bb");
+        let packs_canon = std::fs::canonicalize(&packs).unwrap();
+        let mut conn = setup_db(&packs);
+        let agents = test_agents(tmp.path(), 1);
+        let agent_root = PathBuf::from(&agents[0].path);
+
+        let first =
+            set_pack_enabled(&mut conn, &agents, &packs_canon, "aa", "agent0", true).unwrap();
+        assert_eq!(first.mounted_links, vec!["shared".to_string()]);
+        let second =
+            set_pack_enabled(&mut conn, &agents, &packs_canon, "bb", "agent0", true).unwrap();
+        assert!(second.enabled);
+        assert_eq!(second.mounted_links, vec!["bb--shared".to_string()]);
+        assert_eq!(
+            link_names_in(&agent_root),
+            vec!["bb--shared".to_string(), "shared".to_string()]
+        );
+        assert!(
+            std::fs::read_to_string(agent_root.join("shared").join("SKILL.md"))
+                .unwrap()
+                .contains("shared by aa")
+        );
+        assert!(
+            std::fs::read_to_string(agent_root.join("bb--shared").join("SKILL.md"))
+                .unwrap()
+                .contains("shared by bb")
+        );
+
+        // Re-enabling keeps the qualified link instead of creating another one.
+        let again =
+            set_pack_enabled(&mut conn, &agents, &packs_canon, "bb", "agent0", true).unwrap();
+        assert!(again.added_packs.is_empty());
+        assert_eq!(again.mounted_links, vec!["bb--shared".to_string()]);
+
+        // Disabling `aa` removes only its link; `bb` keeps its qualified link.
+        set_pack_enabled(&mut conn, &agents, &packs_canon, "aa", "agent0", false).unwrap();
+        assert_eq!(link_names_in(&agent_root), vec!["bb--shared".to_string()]);
+        set_pack_enabled(&mut conn, &agents, &packs_canon, "bb", "agent0", false).unwrap();
+        assert!(link_names_in(&agent_root).is_empty());
+    }
+
+    #[test]
+    fn subskill_duplicates_are_skipped_per_unit_without_blocking_others() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let packs = tmp.path().join("vault").join("_packs");
+        write_skill(&packs, "bundle", "skills/dup", "dup", "# from bundle");
+        write_skill(&packs, "bundle", "skills/ok", "ok", "# ok skill");
+        write_skill(&packs, "bundle", "skills/blocked", "blocked", "# blocked");
+        write_skill(&packs, "only", "skills/dup", "dup", "# only dup");
+        let packs_canon = std::fs::canonicalize(&packs).unwrap();
+        let mut conn = setup_db(&packs);
+        let agents = test_agents(tmp.path(), 1);
+        let agent_root = PathBuf::from(&agents[0].path);
+        // Existing same-named skill with different content -> conflict skip.
+        write_skill(&agent_root, "dup", ".", "dup", "# user's own dup");
+        // A real directory occupying a sub-skill name (not a skill) -> qualified fallback.
+        std::fs::create_dir_all(agent_root.join("ok")).unwrap();
+        std::fs::write(agent_root.join("ok").join("keep.txt"), "user data").unwrap();
+
+        let result =
+            set_pack_enabled(&mut conn, &agents, &packs_canon, "bundle", "agent0", true).unwrap();
+        assert!(result.enabled);
+        assert_eq!(result.skipped.len(), 1);
+        assert_eq!(result.skipped[0].slug, "bundle");
+        assert_eq!(result.skipped[0].reason, "existing_conflict");
+        assert_eq!(result.skipped[0].existing_kind, "existing");
+        assert_eq!(result.skipped[0].name, "dup");
+        let mut links = result.mounted_links.clone();
+        links.sort();
+        assert_eq!(links, vec!["blocked".to_string(), "bundle--ok".to_string()]);
+        assert!(agent_root.join("blocked").join("SKILL.md").is_file());
+        assert!(agent_root.join("bundle--ok").join("SKILL.md").is_file());
+        assert_eq!(
+            std::fs::read_to_string(agent_root.join("dup").join("SKILL.md")).unwrap(),
+            "---\nname: dup\ndescription: x\n---\n\n# user's own dup\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(agent_root.join("ok").join("keep.txt")).unwrap(),
+            "user data"
+        );
+
+        // A pack whose only unit is a duplicate is skipped entirely.
+        let only =
+            set_pack_enabled(&mut conn, &agents, &packs_canon, "only", "agent0", true).unwrap();
+        assert!(!only.enabled);
+        assert_eq!(only.skipped.len(), 1);
+        assert_eq!(only.skipped[0].reason, "existing_conflict");
+        assert!(only.mounted_links.is_empty());
+        let mounted: Option<i64> = conn
+            .query_row("SELECT 1 FROM mounts WHERE pack_slug='only'", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .unwrap();
+        assert!(mounted.is_none());
     }
 
     #[test]
@@ -1184,37 +1710,137 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_migrates_legacy_subskill_links_to_single_top_link() {
+    fn reconcile_migrates_legacy_bundle_top_link_and_cleans_stale_links() {
         let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let packs = tmp.path().join("vault").join("_packs");
-        write_skill(&packs, "alpha", "skills/helper", "alpha-helper", "# helper");
+        write_skill(&packs, "alpha", ".", "alpha", "# alpha root");
+        write_skill(&packs, "bundle", "skills/one", "one", "# one");
+        write_skill(&packs, "bundle", "skills/two", "two", "# two");
+        std::fs::create_dir_all(packs.join("bundle").join("skills").join("gone")).unwrap();
+        std::fs::write(
+            packs
+                .join("bundle")
+                .join("skills")
+                .join("gone")
+                .join("README.txt"),
+            "x",
+        )
+        .unwrap();
         let packs_canon = std::fs::canonicalize(&packs).unwrap();
         let mut conn = setup_db(&packs);
         let agents = test_agents(tmp.path(), 1);
         let agent_root = PathBuf::from(&agents[0].path);
-        // Simulate a V1.0 per-subskill link: <agent>/alpha-helper -> packs/alpha/skills/helper
-        let legacy_link = agent_root.join("alpha-helper");
-        let nested_target = packs_canon.join("alpha").join("skills").join("helper");
-        ensure_link(&legacy_link, &nested_target, &packs_canon).unwrap();
-        assert!(is_link_like(&legacy_link));
+
+        // V1.3.3 style top-level bundle link, one valid sub-skill link, one stale link, and a
+        // root-skill link.
+        ensure_link(
+            &agent_root.join("bundle"),
+            &packs_canon.join("bundle"),
+            &packs_canon,
+        )
+        .unwrap();
+        ensure_link(
+            &agent_root.join("one"),
+            &packs_canon.join("bundle/skills/one"),
+            &packs_canon,
+        )
+        .unwrap();
+        ensure_link(
+            &agent_root.join("ghost"),
+            &packs_canon.join("bundle/skills/gone"),
+            &packs_canon,
+        )
+        .unwrap();
+        ensure_link(
+            &agent_root.join("alpha"),
+            &packs_canon.join("alpha"),
+            &packs_canon,
+        )
+        .unwrap();
 
         let warnings = reconcile_mounts(&mut conn, &agents, &packs_canon).unwrap();
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert!(is_link_like(&agent_root.join("alpha")));
-        assert!(!path_exists_no_follow(&legacy_link));
+        assert!(
+            warnings.iter().any(|w| w.contains("迁移为子技能联接")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("失效的技能联接")),
+            "{warnings:?}"
+        );
+        assert_eq!(link_names_in(&agent_root), vec!["alpha", "one", "two"]);
+        assert!(agent_root.join("two").join("SKILL.md").is_file());
+        assert!(!path_exists_no_follow(&agent_root.join("bundle")));
+        assert!(!path_exists_no_follow(&agent_root.join("ghost")));
+        for slug in ["alpha", "bundle"] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM mounts WHERE pack_slug=?1 AND agent_id='agent0'",
+                    params![slug],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "mounts row for {slug}");
+        }
+        // Idempotent second pass: nothing left to migrate or clean.
+        let again = reconcile_mounts(&mut conn, &agents, &packs_canon).unwrap();
+        assert!(again.is_empty(), "{again:?}");
+    }
+
+    #[test]
+    fn reconcile_restores_missing_subskill_links_and_removes_duplicates() {
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let packs = tmp.path().join("vault").join("_packs");
+        write_skill(&packs, "bundle", "skills/one", "one", "# one");
+        write_skill(&packs, "bundle", "skills/two", "two", "# two");
+        write_skill(&packs, "bundle", "skills/three", "three", "# three");
+        let packs_canon = std::fs::canonicalize(&packs).unwrap();
+        let mut conn = setup_db(&packs);
+        let agents = test_agents(tmp.path(), 1);
+        let agent_root = PathBuf::from(&agents[0].path);
+
+        let mounted =
+            set_pack_enabled(&mut conn, &agents, &packs_canon, "bundle", "agent0", true).unwrap();
+        assert!(mounted.enabled);
+        assert_eq!(link_names_in(&agent_root), vec!["one", "three", "two"]);
+
+        // A link disappears and a duplicate alias for the same unit is added.
+        std::fs::remove_dir(agent_root.join("two")).unwrap();
+        ensure_link(
+            &agent_root.join("dup-three"),
+            &packs_canon.join("bundle/skills/three"),
+            &packs_canon,
+        )
+        .unwrap();
+
+        let warnings = reconcile_mounts(&mut conn, &agents, &packs_canon).unwrap();
+        assert!(
+            warnings.iter().any(|w| w.contains("已清理重复的技能联接")),
+            "{warnings:?}"
+        );
+        assert_eq!(link_names_in(&agent_root), vec!["one", "three", "two"]);
+        assert!(agent_root.join("two").join("SKILL.md").is_file());
+        assert!(!path_exists_no_follow(&agent_root.join("dup-three")));
         let count: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM mounts WHERE pack_slug='alpha' AND agent_id='agent0'",
+                "SELECT COUNT(*) FROM mounts WHERE pack_slug='bundle' AND agent_id='agent0'",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
         assert_eq!(count, 1);
-        assert!(agent_root
-            .join("alpha")
-            .join("skills/helper/SKILL.md")
-            .is_file());
+
+        // Removing every link drops the mount row.
+        for name in ["one", "three", "two"] {
+            std::fs::remove_dir(agent_root.join(name)).unwrap();
+        }
+        let warnings = reconcile_mounts(&mut conn, &agents, &packs_canon).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM mounts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[test]

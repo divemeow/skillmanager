@@ -235,7 +235,7 @@ pub fn probe_agent(conn: &Connection, agent: &AgentDef, packs_root: Option<&Path
                             .unwrap_or_default();
                         skills.push(ProbedSkill {
                             key: simplify_path(&path),
-                            name: pack_slug.clone(),
+                            name: name.clone(),
                             kind: "managed".into(),
                             path: simplify_path(&canonical_target),
                             skill_md_path: md,
@@ -434,6 +434,68 @@ pub fn find_duplicate_for_pack(
         return Some(DuplicateSkip {
             agent_id: probe.agent_id.clone(),
             name: fm.name.trim().to_string(),
+            slug: slug.to_string(),
+            reason: reason.to_string(),
+            existing_kind: existing.kind.clone(),
+            existing_path: existing.path.clone(),
+            existing_name: existing.name.clone(),
+        });
+    }
+    None
+}
+
+/// Duplicate check for a nested sub-skill unit of a bundle (V1.3.4 §19.1): matches the
+/// target directory's existing/builtin/plugin skills by the sub-skill directory name or its
+/// frontmatter `name`, then compares normalized SKILL.md hashes.
+pub fn find_duplicate_for_subskill(
+    packs_root: &Path,
+    slug: &str,
+    rel_dir: &str,
+    probe: &AgentProbe,
+) -> Option<DuplicateSkip> {
+    let unit_dir = if rel_dir == "." {
+        packs_root.join(slug)
+    } else {
+        packs_root.join(slug).join(rel_dir)
+    };
+    let md = find_skill_md(&unit_dir)?;
+    let (fm, _) = read_meta(&md);
+    let source_hash = skill_md_hash_file(&md);
+    let dir_name = dir_basename(Path::new(rel_dir));
+    let mut candidates: HashSet<String> = HashSet::new();
+    candidates.insert(normalize_skill_name(&dir_name));
+    if !fm.name.trim().is_empty() {
+        candidates.insert(normalize_skill_name(&fm.name));
+    }
+    candidates.remove("");
+    if candidates.is_empty() {
+        return None;
+    }
+    for existing in &probe.skills {
+        if existing.kind == "managed" {
+            continue;
+        }
+        let norm_name = normalize_skill_name(&existing.name);
+        let norm_dir = normalize_skill_name(&dir_basename(Path::new(&existing.path)));
+        if !candidates.contains(&norm_name) && !candidates.contains(&norm_dir) {
+            continue;
+        }
+        let existing_hash = skill_md_hash_file(Path::new(&existing.skill_md_path));
+        let identical = source_hash.is_some() && source_hash == existing_hash;
+        let builtin_like = matches!(existing.kind.as_str(), "builtin" | "plugin");
+        let reason = match (builtin_like, identical) {
+            (true, true) => "builtin_identical",
+            (true, false) => "builtin_conflict",
+            (false, true) => "existing_identical",
+            (false, false) => "existing_conflict",
+        };
+        return Some(DuplicateSkip {
+            agent_id: probe.agent_id.clone(),
+            name: if fm.name.trim().is_empty() {
+                dir_name
+            } else {
+                fm.name.trim().to_string()
+            },
             slug: slug.to_string(),
             reason: reason.to_string(),
             existing_kind: existing.kind.clone(),

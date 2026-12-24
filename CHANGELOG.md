@@ -2,6 +2,29 @@
 
 所有重要变更记录在此文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。自 1.3.1 起版本号每次更新递增 0.0.1（patch 位 +1：1.3.0 → 1.3.1 → 1.3.2 …）。
 
+## 1.3.4 - 2026-12-24
+
+依据 `SPEC.md §19` 的增量规格：修复技能包挂载后无法在智能体 `/` 菜单里引用的问题（挂载模型改为按智能体能发现的 SKILL.md 目录建联接），并按 humanizer 方法重写面向用户的中文描述文案。
+
+### Fixed
+
+- **技能包无法用 `/` 引用**：智能体按 `<技能目录>/<名称>/SKILL.md` 一级结构发现技能，而技能包的 `SKILL.md` 在 `skills/<名称>/` 等子目录里，整包一条顶层联接时 `/` 菜单看不到任何子技能。现在：根目录含 `SKILL.md` 的条目仍建一条顶层联接 `<目标目录>/<slug>`；`SKILL.md` 都在子目录里的条目（技能包、嵌套单技能）为每个子技能各建一条目录联接 `<目标目录>/<子技能名>` → 对应子目录，并返回 `ToggleResult.mounted_links`。
+- **同名冲突与查重按子技能处理**：跨包同名子技能自动依次尝试 `<slug>--<子技能名>`、`<slug>--<父目录名>--<子技能名>`、`<slug>--<子技能名>-2..20`；与已有/内置技能同名时只跳过该子技能并记入 `skipped`（新增 `probe::find_duplicate_for_subskill`），同一技能包的其它子技能继续挂载；全部被跳过时不启用依赖并返回 `enabled=false`。
+- **旧挂载迁移与校准**：`reconcile_mounts` 把 V1.3.2/V1.3.3 的整包顶层联接迁移为子技能联接；失效自有联接（子技能已不存在）与指向同一子技能的重复联接会被清理并写入 warnings；已挂载技能缺失的子技能联接自动补齐。撤下时移除该包的全部自有联接（任意深度），不触碰真实目录与外部链接。
+
+### Changed
+
+- 概览「挂载到智能体」说明、组合技能提示与挂载成功 toast 都说明子技能联接与 `/子技能名` 引用方式（toast 在技能包挂载后提示子技能数量与示例）；`probe_agent` 的 `managed` 项 `name` 改为联接名；Mock 同步 `mountedLinks` 并按子技能数量自动判定 `bundle` 类型。
+- **按 humanizer 方法重写面向用户的中文描述文案**：README 全文（简介、功能说明、安装/更新、工作台、安全模型与验收说明），以及 Onboarding、Sidebar、DetailPane、OverviewPanel、SettingsDialog、TasksDialog、ProbePanel、SecurityPanel、SkillDocPanel、ImportSkillDialog、MetadataImportDialog、EditProfileDialog、DuplicateSkipDialog、TitleBar 与 store 说明 toast 的描述性文字。按钮/字段标签、aria-label、命令名、路径、数字与 AI 提示词模板保持原样（提示词模板只把「子技能不单独挂载」改成「挂载和撤下由整包一个总开关控制」）；涉及旧文案的测试断言同步更新。
+- 版本号递增为 `1.3.4`；三处版本号、`verify-release.mjs` 断言、`e2e-real.mjs` 报告版本、Mock 与测试同步。
+
+### Verified
+
+- `npm run verify:web`：lint/tsc 通过；Vitest 43/43；首屏 JS 176.14 KiB gzip（180,371 bytes，预算 250 KiB）；7 个懒加载 chunk（含 `TasksDialog`）；生产包无 Mock；无 bat 启动链路。
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；`cargo test` 99 passed / 0 failed / 2 ignored（新增挂载单元、跨包前缀、子技能查重跳过、旧整包联接迁移、失效/重复联接清理与缺失补齐测试）。
+- 发布产物：`skillmanager.exe` 12,694,528 bytes；`SkillManager_1.3.4_x64-setup.exe` 6,297,202 bytes（SHA-256 `1a20216bd03ddd5743b48ff32b6369d3d8807fd1ad1fea094e96ea63be96f231`）；`SkillManager_1.3.4_x64-portable.zip` 5,677,446 bytes（SHA-256 `1bd433d33ba580e6050bc68e5a1fb2342079da7079a63402c45411392159e25b`）；`RELEASE_CHAIN_OK version=1.3.4`；构建后 exe/安装器扫描无本机用户名路径。
+- 真实 release exe 隔离验证 `VERIFY_134_OK`：技能包按子技能建联接（superpowers 15、agent-skills 26、同名 `agent-skills--test-driven-development`）、撤下只清自己的联接、根技能一条顶层联接、子技能查重跳过（14 联接 + `existing_conflict`，已有目录不动）、旧整包联接校准迁移（15 联接且仍显示已挂载）、概览新文案与界面挂载 toast「已挂载 15 个子技能 … /brainstorming」。
+
 ## 1.3.3 - 2026-12-24
 
 依据 `SPEC.md §18` 的增量规格：补齐「技能更新」闭环——单个技能更新纳入统一后台任务队列，支持批量更新全部可更新技能、历史备份列表与一键回滚。

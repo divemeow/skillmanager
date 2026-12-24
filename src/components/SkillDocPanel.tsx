@@ -213,7 +213,7 @@ export default function SkillDocPanel() {
             </span>
           </div>
           <div className="mb-2 text-[10.5px] leading-relaxed text-muted-foreground/85">
-            按目录层级折叠展示，默认只显示第一层；点击文件夹展开。
+            按目录层级折叠，默认只显示第一层；点文件夹展开下一层。
           </div>
           <div className="relative">
             <Search
@@ -352,7 +352,7 @@ export default function SkillDocPanel() {
               <FileCode2 className="mx-auto size-8 text-muted-foreground/50" aria-hidden="true" />
               <div className="mt-3 text-sm font-medium">这个技能还没有可展示的 SKILL.md</div>
               <div className="mt-1 text-xs text-muted-foreground">
-                先执行一次扫描，或在 workspace 的 vault/_packs 中确认技能文件。
+                先扫描一次，或确认 workspace 的 vault/_packs 里有这个技能的文件。
               </div>
             </div>
           </div>
@@ -383,7 +383,7 @@ export default function SkillDocPanel() {
               {doc.truncated && (
                 <div className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning-bg px-3.5 py-2.5 text-xs leading-relaxed text-warning">
                   <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                  该 SKILL.md 正文超过 256,000 字符，数据库与检索仅保留前部内容；完整内容可通过挂载目录直接查看。
+                  这份 SKILL.md 超过 256,000 字符，数据库和检索只保留前面的内容；完整内容可以在挂载目录里直接查看。
                 </div>
               )}
 

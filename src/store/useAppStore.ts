@@ -348,6 +348,9 @@ export const useAppStore = create<AppStore>((set, get) => {
     const packName =
       state.packs.find((p) => p.slug === slug)?.name ??
       (state.detail?.pack.slug === slug ? state.detail.pack.name : slug);
+    const packKind =
+      state.packs.find((p) => p.slug === slug)?.kind ??
+      (state.detail?.pack.slug === slug ? state.detail.pack.kind : "");
     try {
       const result: BatchResult = await api.setPackEnabled({
         packSlug: slug,
@@ -381,12 +384,17 @@ export const useAppStore = create<AppStore>((set, get) => {
           const depNames = addedDeps.map(
             (dep) => state.packs.find((p) => p.slug === dep)?.name ?? dep,
           );
+          const mountedLinks = Array.from(
+            new Set(result.succeeded.flatMap((item) => item.mountedLinks ?? [])),
+          );
+          const subskillHint =
+            (packKind === "bundle" || packKind === "companion") && mountedLinks.length > 0
+              ? ` · 已挂载 ${mountedLinks.length} 个子技能，可在智能体里用 /子技能名 引用（如 /${mountedLinks[0]}）`
+              : "";
           get().addToast(
             "success",
             `已挂载 ${packName}`,
-            depNames.length
-              ? `目标：${labels} · 同时启用依赖：${depNames.join("、")}`
-              : `目标：${labels}`,
+            `目标：${labels}${depNames.length ? ` · 同时启用依赖：${depNames.join("、")}` : ""}${subskillHint}`,
           );
         } else if (!skipped.length) {
           get().addToast("info", `没有需要挂载的目标：${packName}`);
@@ -408,7 +416,7 @@ export const useAppStore = create<AppStore>((set, get) => {
   const store: AppStore = {
     booted: false,
     bootError: null,
-    version: "1.3.3",
+    version: "1.3.4",
     workspace: null,
     dataDir: "",
     agents: [],
@@ -1432,7 +1440,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         get().addToast(
           "info",
           `已加入 ${tasks.length} 个技能更新任务`,
-          "在后台网络通道依次执行，每个技能更新前都会自动备份旧版本；可在「后台任务」查看进度、取消或重试。",
+          "后台会逐个更新，每个技能更新前都会自动备份旧版本；进度、取消和重试在「后台任务」里。",
         );
         for (const task of immediate) await get().handleTaskUpdate(task);
         return true;

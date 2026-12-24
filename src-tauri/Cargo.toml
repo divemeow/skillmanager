@@ -1,6 +1,6 @@
 [package]
 name = "skillmanager"
-version = "1.3.3"
+version = "1.3.4"
 description = "Fast native desktop manager for local AI agent skills"
 authors = ["SkillManager Contributors"]
 edition = "2021"

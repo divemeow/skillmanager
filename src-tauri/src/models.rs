@@ -409,6 +409,9 @@ pub struct ToggleResult {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub skipped: Vec<DuplicateSkip>,
+    /// Link names created (or already present) for the requested pack on this agent (V1.3.4 §19.1).
+    #[serde(default)]
+    pub mounted_links: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

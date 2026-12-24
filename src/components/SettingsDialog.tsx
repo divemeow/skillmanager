@@ -133,7 +133,7 @@ function AppUpdateSection() {
     requestConfirm({
       title: "退出并安装更新？",
       description:
-        "应用将退出并启动隐藏的安装助手：等待当前进程结束后，以静默方式把新版本安装到当前安装目录，data/ 内的数据库、设置和 WebView 数据会保留。",
+        "应用会退出，并启动一个隐藏的安装助手：等当前进程结束后静默安装新版本到当前目录，data/ 里的数据库、设置和 WebView 数据都会保留。",
       confirmLabel: "退出并安装",
       onConfirm: async () => {
         await useAppStore.getState().installAppUpdate();
@@ -145,7 +145,7 @@ function AppUpdateSection() {
     <Section
       icon={ArrowUpCircle}
       title="应用更新"
-      hint="自动扫描更新与自动下载默认关闭。开启后不会在启动时立即联网，而是在界面空闲 5 秒后加入统一后台任务队列；网络类任务低并发执行并自动重试。"
+      hint="自动扫描更新和自动下载默认关闭。开启后不会一启动就联网，而是在界面空闲约 5 秒后才把任务排进后台队列；联网任务一次只跑一个，失败会自动重试。"
     >
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-2 rounded-xl bg-muted/40 px-3 py-2.5 text-[12px]">
@@ -196,7 +196,7 @@ function AppUpdateSection() {
             <span className="min-w-0 flex-1">
               自动扫描更新
               <span className="block text-[11px] text-muted-foreground">
-                默认关闭；软件启动时不立即扫描，界面空闲约 5 秒后把「扫描技能更新」加入后台任务队列（同时按间隔检查应用更新）
+                默认关闭。启动时不会马上扫描：界面空闲约 5 秒后，按下面的间隔把「扫描技能更新」排进后台队列（应用更新也按间隔检查）。
               </span>
             </span>
           </label>
@@ -235,7 +235,7 @@ function AppUpdateSection() {
             />
             <span className="min-w-0 flex-1">
               发现新版本后自动下载安装包
-              <span className="block text-[11px] text-muted-foreground">默认关闭；下载通过后台任务通道执行，完成后仍会先询问再退出安装</span>
+              <span className="block text-[11px] text-muted-foreground">默认关闭。下载在后台任务里进行，完成后仍会先问你再退出安装。</span>
             </span>
           </label>
         </div>
@@ -339,7 +339,7 @@ function AppUpdateSection() {
                   </Button>
                 ) : (
                   <div className="text-[11px] text-muted-foreground">
-                    .zip 便携包不会自动安装，请手动解压到新的散文件目录后运行其中的 exe（无需每次解压）。
+                    .zip 便携包不会自动安装。手动解压到新的目录，运行里面的 exe 就行（不需要每次都解压）。
                   </div>
                 )}
               </div>
@@ -492,7 +492,7 @@ export default function SettingsDialog() {
   const askClearAgent = (agentId: string, label: string, count: number) => {
     requestConfirm({
       title: `清空 ${label} 的挂载？`,
-      description: `将撤下 ${label} 中全部 ${count} 个顶层目录联接。\n技能文件本体不会删除，其他智能体上的挂载不受影响。`,
+      description: `会移除 ${label} 里这 ${count} 个已挂载技能的全部目录联接。\n技能文件本身不会删除，其他智能体上的挂载不受影响。`,
       confirmLabel: `清空 ${count} 个挂载`,
       destructive: true,
       onConfirm: async () => {
@@ -505,7 +505,7 @@ export default function SettingsDialog() {
     requestConfirm({
       title: "按新规则重新分类全部技能？",
       description:
-        "将使用新版 13 类分类体系与关键词规则重新计算所有技能的自动分类，并把分类来源重置为「自动」。手动编辑过的适用标签与依赖不会受影响。",
+        "会用 13 类分类体系和关键词规则重新计算所有技能的自动分类，并把分类来源重置为「自动」。手动改过的适用标签和依赖不受影响。",
       confirmLabel: "重新分类",
       onConfirm: async () => {
         await useAppStore.getState().reclassifyAll();
@@ -531,7 +531,7 @@ export default function SettingsDialog() {
           <Section
             icon={Monitor}
             title="挂载目标"
-            hint="控制在顶栏显示哪些智能体目标；未安装的目标可以隐藏。挂载详情页始终列出全部目标。"
+            hint="选择哪些智能体目标显示在顶栏；没装的目标可以隐藏。技能详情页始终列出全部目标。"
           >
             <div className="mb-2 flex flex-wrap items-center gap-2">
               <Button variant="outline" size="sm" className="h-7" onClick={() => void pickAgentDir()}>
@@ -559,7 +559,7 @@ export default function SettingsDialog() {
               <div className="mb-2 space-y-1.5 rounded-xl border border-dashed border-primary/35 bg-accent/20 p-2.5">
                 <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted-foreground">
                   <span>
-                    扫描发现 {agentCandidates.length} 个可添加的挂载目标：请选择需要添加的目录（不会自动修改挂载目标）
+                    扫描到 {agentCandidates.length} 个可以添加的挂载目标，需要哪个就点「添加」。不点就不会改动挂载目标。
                   </span>
                   <button
                     type="button"
@@ -653,7 +653,7 @@ export default function SettingsDialog() {
           <Section
             icon={Database}
             title="技能库与数据"
-            hint="所有由本软件生成的文件（数据库、设置、WebView 数据、更新下载包）都保存在应用所在目录的 data/ 中，不写入用户目录。"
+            hint="应用生成的文件（数据库、设置、WebView 数据、更新安装包）都放在应用目录的 data/ 里，不写用户目录。"
           >
             <div className="space-y-2 text-[12px]">
               <div className="rounded-xl border border-border/75 bg-background/35 px-3 py-2">
@@ -665,7 +665,7 @@ export default function SettingsDialog() {
                     选择并切换技能库…
                   </Button>
                   <span className="text-[10.5px] text-muted-foreground">
-                    技能内容位于 vault/_packs，只创建/移除目标目录中的联接，不修改技能文件本体。
+                    技能内容在 vault/_packs 里；挂载只会在目标目录里创建或移除联接，不会改动技能文件。
                   </span>
                 </div>
               </div>
@@ -673,8 +673,8 @@ export default function SettingsDialog() {
                 <div className="text-[11px] text-muted-foreground">应用数据目录（随安装目录）</div>
                 <div className="mt-0.5 break-all font-mono text-[11.5px]">{dataDir || "—"}</div>
                 <div className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                  包含 skillmanager.db、webview/、updates/ 与 legacy-appdata/。首次启动若旧位置{" "}
-                  <code className="rounded bg-muted px-1 font-mono">%APPDATA%/io.skillmanager.desktop</code> 存在数据库，会自动复制到 legacy-appdata/ 作为备份并把数据库迁移过来，然后移除旧目录；升级安装会保留 data/。
+                  里面有 skillmanager.db、webview/、updates/ 和 legacy-appdata/。第一次启动时，如果旧位置{" "}
+                  <code className="rounded bg-muted px-1 font-mono">%APPDATA%/io.skillmanager.desktop</code> 有数据库，会先复制到 legacy-appdata/ 留作备份，再把数据库迁过来并移除旧目录。覆盖安装会保留 data/。
                 </div>
               </div>
             </div>
@@ -709,7 +709,7 @@ export default function SettingsDialog() {
           <Section
             icon={Tag}
             title="分类管理"
-            hint="管理左侧「全部分类」中的分类：可新增、重命名或删除；重命名/删除会同步调整使用该分类的技能，变更后主界面立即更新。"
+            hint="管理左侧「全部分类」列表。可以新增、重命名或删除；重命名和删除会同步改掉相关技能的分类，主界面立即刷新。"
           >
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -814,7 +814,7 @@ export default function SettingsDialog() {
                 })}
               </div>
               <div className="text-[11px] text-muted-foreground">
-                删除分类时其下技能会移到「效率方法」（不存在时移到第一个分类）并记为自动分类；单个技能的准确分类可在「编辑资料」中指定。
+                删除分类后，它下面的技能会移到「效率方法」（没有这个分类就移到第一个分类），并记为自动分类。想单独指定某个技能的分类，用「编辑资料」。
               </div>
             </div>
           </Section>
@@ -822,7 +822,7 @@ export default function SettingsDialog() {
           <Section
             icon={GitBranch}
             title="技能更新"
-            hint="默认不联网。手动扫描或开启「自动扫描更新」后，将作为统一后台任务按官方来源仓库逐个探测（网络通道串行执行）；网络失败逐项记录并自动重试，不中断其它技能。"
+            hint="默认不联网。手动点「扫描全部技能更新」，或开启「自动扫描更新」后，会作为后台任务按各自的官方来源逐个检查（联网任务一次只跑一个）。某个技能网络失败会单独记录并自动重试，不影响其他技能。"
           >
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -893,7 +893,7 @@ export default function SettingsDialog() {
                 <span className="min-w-0 flex-1">
                   关闭后保留系统托盘图标
                   <span className="block text-[11px] text-muted-foreground">
-                    默认关闭；开启后点击窗口关闭按钮将隐藏到系统托盘，单击托盘图标显示主界面，右键菜单可退出应用
+                    默认关闭。开启后，点关闭按钮会把窗口藏到系统托盘；单击托盘图标重新显示主界面，右键菜单可以退出。
                   </span>
                 </span>
               </label>
@@ -906,7 +906,7 @@ export default function SettingsDialog() {
                 <span className="min-w-0 flex-1">
                   开机自启
                   <span className="block text-[11px] text-muted-foreground">
-                    默认关闭；开启后随系统启动时仅保留托盘图标，不直接打开主界面
+                    默认关闭。开启后随系统启动时只显示托盘图标，不直接打开主界面。
                   </span>
                 </span>
               </label>

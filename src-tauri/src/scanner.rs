@@ -272,7 +272,7 @@ fn fingerprint(entries: &[FileEntry]) -> String {
     hex::encode(&digest[..16])
 }
 
-fn sanitize_mount_candidate(name: &str) -> String {
+pub(crate) fn sanitize_mount_candidate(name: &str) -> String {
     let mut out = String::new();
     for ch in name.trim().chars() {
         if ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.' | ' ') {

@@ -597,7 +597,7 @@ function buildMockState() {
     packs.push({
       slug: spec.slug,
       name: spec.name,
-      kind: spec.slug === "_companions" ? "companion" : "skill",
+      kind: spec.slug === "_companions" ? "companion" : skills.length > 1 ? "bundle" : "skill",
       category: spec.category,
       categorySource: "auto",
       profileSource: "auto",
@@ -1080,6 +1080,14 @@ async function runMockTaskQueue(): Promise<void> {
   if (s.tasks.some((item) => item.status === "queued")) scheduleMockTaskWorker();
 }
 
+function mockMountedLinks(pack: MockPack): string[] {
+  if (pack.kind === "bundle" || pack.kind === "companion") {
+    const names = pack.skills.map((skill) => skill.name).filter(Boolean);
+    if (names.length > 0) return names;
+  }
+  return [pack.slug];
+}
+
 let state: ReturnType<typeof buildMockState> | null = null;
 function getState() {
   if (!state) state = buildMockState();
@@ -1425,7 +1433,7 @@ function checkAppUpdateMock(): AppUpdateInfo {
   if (!repo) {
     info = {
       status: "not_configured",
-      currentVersion: "1.3.3",
+      currentVersion: "1.3.4",
       latestVersion: "",
       releaseUrl: "",
       notes: "",
@@ -1438,7 +1446,7 @@ function checkAppUpdateMock(): AppUpdateInfo {
   } else if (repo === "error/network") {
     info = {
       status: "error",
-      currentVersion: "1.3.3",
+      currentVersion: "1.3.4",
       latestVersion: "",
       releaseUrl: "",
       notes: "",
@@ -1449,42 +1457,42 @@ function checkAppUpdateMock(): AppUpdateInfo {
       downloadedPath: null,
     };
   } else if (repo === "demo/update" || repo === "demo/updates") {
-    const tag = "v1.3.4";
+    const tag = "v1.3.5";
     const notes = "## 更新内容\n- 示例：改进挂载与更新体验\n- 示例：修复若干问题";
     info = {
       status: "update_available",
-      currentVersion: "1.3.3",
-      latestVersion: "1.3.4",
+      currentVersion: "1.3.4",
+      latestVersion: "1.3.5",
       releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
       notes,
       publishedAt: "2026-12-20T08:00:00Z",
       assets: [
         {
-          name: "SkillManager_1.3.4_x64-setup.exe",
-          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.4_x64-setup.exe`,
+          name: "SkillManager_1.3.5_x64-setup.exe",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.5_x64-setup.exe`,
           size: 5242880,
         },
         {
-          name: "SkillManager_1.3.4_x64-portable.zip",
-          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.4_x64-portable.zip`,
+          name: "SkillManager_1.3.5_x64-portable.zip",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.5_x64-portable.zip`,
           size: 4194304,
         },
       ],
       checkedAt,
-      message: "发现新版本 v1.3.4（当前 v1.3.3）",
+      message: "发现新版本 v1.3.5（当前 v1.3.4）",
       downloadedPath: null,
     };
   } else {
     info = {
       status: "up_to_date",
-      currentVersion: "1.3.3",
-      latestVersion: "1.3.3",
+      currentVersion: "1.3.4",
+      latestVersion: "1.3.4",
       releaseUrl: `https://github.com/${repo}/releases/latest`,
       notes: "",
       publishedAt: "",
       assets: [],
       checkedAt,
-      message: "已是最新版本 v1.3.3",
+      message: "已是最新版本 v1.3.4",
       downloadedPath: null,
     };
   }
@@ -1499,7 +1507,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
     case "bootstrap": {
       const selected = s.prefs.selectedAgents;
       const boot: Bootstrap = {
-        version: "1.3.3",
+        version: "1.3.4",
         workspace: {
           configured: true,
           root: s.workspace,
@@ -1684,7 +1692,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
         }
         if (!input.enabled) {
           p.mounted.delete(agentId);
-          succeeded.push({ packSlug: p.slug, agentId, enabled: false, addedPacks: [], warnings: [], skipped: [] });
+          succeeded.push({ packSlug: p.slug, agentId, enabled: false, addedPacks: [], warnings: [], skipped: [], mountedLinks: [] });
           continue;
         }
         const dup = findDuplicateFor(p, agentId, probes);
@@ -1696,6 +1704,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
             addedPacks: [],
             warnings: [],
             skipped: [dup],
+            mountedLinks: [],
           });
           continue;
         }
@@ -1738,6 +1747,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
           addedPacks: added,
           warnings,
           skipped,
+          mountedLinks: mainMounted ? mockMountedLinks(p) : [],
         });
       }
       const result: BatchResult = { succeeded, failed };

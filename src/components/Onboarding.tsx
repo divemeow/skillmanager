@@ -42,7 +42,7 @@ export function Onboarding() {
           <div>
             <div className="text-lg font-semibold tracking-tight">连接你的技能库</div>
             <div className="text-[13px] text-muted-foreground">
-              SkillManager 只读取本地目录，不上传、不修改技能文件本体。
+              SkillManager 只读本地目录：不上传内容，也不改动技能文件。
             </div>
           </div>
         </div>
@@ -107,9 +107,9 @@ export function Onboarding() {
           <div className="mt-4 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
             <ShieldCheck className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
             <span>
-              默认会自动检测 <code className="rounded bg-muted px-1 font-mono text-[11px]">%USERPROFILE%\SkillManager</code>
-              ；也可用环境变量 <code className="rounded bg-muted px-1 font-mono text-[11px]">SKILLMANAGER_HOME</code> 指定。
-              首次连接会只读导入旧版中文概述，并按新分类体系自动整理；数据库、设置与 WebView 数据都保存在应用所在目录的 data/ 中，不写入用户目录。
+              默认会查找 <code className="rounded bg-muted px-1 font-mono text-[11px]">%USERPROFILE%\SkillManager</code>
+              ，也可以用环境变量 <code className="rounded bg-muted px-1 font-mono text-[11px]">SKILLMANAGER_HOME</code> 指定。
+              第一次连接会只读导入旧版中文概述，并按当前分类规则重新归类；数据库、设置和 WebView 数据都放在应用目录的 data/ 里，不写入用户目录。
             </span>
           </div>
         </div>

@@ -83,7 +83,7 @@ export default function SecurityPanel() {
                   variant="outline"
                   size="sm"
                   className="ml-auto"
-                  title="复制包含启发式发现（已脱敏）与脚本清单的复核提示词，粘贴给任意 AI 做二次判断；应用不会自动发送内容"
+                  title="复制一份复核提示词（含脱敏后的发现和脚本清单），粘给任意 AI 做二次判断；应用不会自动发送内容"
                   onClick={() =>
                     void copyText(buildSecurityReviewPrompt(detail), "已复制 AI 安全复核提示词")
                   }
@@ -97,8 +97,8 @@ export default function SecurityPanel() {
               </div>
               <p className="mt-1.5 text-[12.5px] leading-relaxed text-muted-foreground">
                 {clean
-                  ? "当前规则集未命中风险信号。仍需结合技能说明与脚本内容做人工判断。"
-                  : `共发现 ${formatNumber(findingTotal)} 条需要关注的信号，覆盖 ${Object.values(findingCounts).filter((n) => n > 0).length} 个严重度级别。`}
+                  ? "当前规则没有命中任何信号，仍建议结合技能说明和脚本内容自己判断。"
+                  : `发现 ${formatNumber(findingTotal)} 条值得留意的信号，分布在 ${Object.values(findingCounts).filter((n) => n > 0).length} 个严重度级别。`}
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-1.5">
                 {SEVERITY_KEYS.filter((severity) => findingCounts[severity] > 0).map((severity) => (
@@ -125,8 +125,8 @@ export default function SecurityPanel() {
           <div className="mt-4 flex items-start gap-2 rounded-xl border border-border/70 bg-muted/45 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
             <Info className="mt-0.5 size-3.5 shrink-0 text-primary/75" aria-hidden="true" />
             <span>
-              <strong className="font-medium text-foreground/85">启发式静态审计，非安全保证：</strong>
-              仅基于离线规则对 SKILL.md、README 与脚本做文本匹配；SkillManager 不会执行任何技能脚本。规则可能误报或漏报，请以原始文件为准人工复核。
+              <strong className="font-medium text-foreground/85">启发式静态审计，不是安全保证：</strong>
+              只按离线规则对 SKILL.md、README 和脚本做文本匹配；SkillManager 不会执行任何脚本。规则会误报也会漏报，请以原始文件为准。
             </span>
           </div>
         </section>
@@ -147,7 +147,7 @@ export default function SecurityPanel() {
               <ShieldCheck className="size-7 text-success" aria-hidden="true" />
               <div className="mt-2 text-[13px] font-semibold">未发现命中规则的信号</div>
               <div className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">
-                这表示规则库里没有匹配项，不代表技能内脚本已经被审核为安全；首次使用前仍建议快速浏览「脚本与权限」，必要时复制 AI 安全复核提示词做二次判断。
+                这只说明规则库没有匹配项，不代表脚本已经安全。第一次用之前还是建议翻一下「脚本与权限」，需要的话复制 AI 安全复核提示词再判断一次。
               </div>
             </div>
           ) : (
@@ -174,7 +174,7 @@ export default function SecurityPanel() {
             </span>
           </div>
           <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
-            「可执行」表示脚本带 shebang、属于系统可执行扩展名（.exe/.cmd/.bat/.ps1/.sh）或具备 Unix 可执行位；仅用于评估暴露面，应用不会运行它们。
+            「可执行」指脚本带 shebang、扩展名属于系统可执行类型（.exe/.cmd/.bat/.ps1/.sh）或有 Unix 可执行位，只用来评估暴露面，应用不会运行它们。
           </p>
 
           {scripts.length === 0 ? (
@@ -248,7 +248,7 @@ export default function SecurityPanel() {
           )}
           {detail.scriptsTruncated && (
             <div className="mt-2.5 text-[11.5px] text-muted-foreground">
-              共 {formatNumber(scriptTotal)} 个脚本；接口按风险排序返回前 {formatNumber(scripts.length)} 个，其余未在列表展示。
+              共 {formatNumber(scriptTotal)} 个脚本；列表按风险只返回前 {formatNumber(scripts.length)} 个，其余没有展示。
             </div>
           )}
         </section>

@@ -201,7 +201,7 @@ export function TitleBar() {
                   批量元数据
                 </Button>
               </Tip>
-              <Tip label="查看后台任务：安装、更新扫描、应用下载、进度与重试/取消" side="bottom">
+              <Tip label="查看后台任务：安装、更新、下载的进度，可取消或重试" side="bottom">
                 <Button
                   variant="outline"
                   size="sm"

@@ -221,12 +221,12 @@ export default function TasksDialog() {
             </span>
           </span>
         }
-        description="GitHub 安装、技能更新扫描、单个/批量技能更新与应用更新下载在网络通道串行执行；挂载目标扫描、内置技能探查与版本回滚在本地通道并行执行。关闭此窗口不会中断任务，进度与结果会保留在这里。"
+        description="GitHub 安装、更新扫描、技能更新和应用更新下载在后台排队，一次只跑一个；挂载目标扫描、内置技能探查和版本回滚在本机并行执行。关掉这个窗口不会中断任务。"
       >
         {tasks.length === 0 ? (
           <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border bg-background/35 px-4 py-8 text-center text-[12.5px] leading-relaxed text-muted-foreground">
             <PackagePlus className="size-5 text-muted-foreground/70" aria-hidden="true" />
-            暂无后台任务。GitHub 链接安装、技能更新与回滚、自动扫描更新、应用更新下载与目录扫描都会出现在这里，可查看进度、取消或重试。
+            暂无后台任务。GitHub 安装、技能更新与回滚、自动扫描更新、应用更新下载和目录扫描都会列在这里，可以查看进度、取消或重试。
           </div>
         ) : (
           <div className="max-h-[58vh] space-y-2 overflow-y-auto pr-1">

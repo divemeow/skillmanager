@@ -250,7 +250,7 @@ export function EditProfileDialog() {
       <DialogContent
         className="w-[min(94vw,720px)]"
         title={`编辑技能资料：${pack.name}`}
-        description="元数据、官方链接、分类、适用标签与依赖保存后不会因扫描而丢失；可在下方手动填写，也可从 GitHub 链接探查基础元数据。"
+        description="元数据、官方链接、分类、标签和依赖保存后不会被扫描覆盖。可以手动填写，也可以从 GitHub 链接探查基础信息。"
       >
         <div className="max-h-[64vh] space-y-4 overflow-y-auto pr-1">
           <div className="grid gap-3 sm:grid-cols-3">
@@ -334,7 +334,7 @@ export function EditProfileDialog() {
                   </Button>
                 </div>
                 <div className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                  GitHub 仓库链接会拆分为 owner/repo，用于「检查更新」和 GitHub 安装；「从链接探查」会通过 GitHub API 读取仓库描述、许可协议与默认分支并填入下方字段。
+                  GitHub 链接会拆成 owner/repo，用于「检查更新」和 GitHub 安装；点「从链接探查」会通过 GitHub API 读取仓库描述、许可证和默认分支，填到下面的字段里。
                 </div>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">

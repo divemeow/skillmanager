@@ -117,7 +117,7 @@ export default function ProbePanel() {
             </Button>
           </span>
         }
-        description="只读查看各智能体内置（如 Codex 的 .system）、插件缓存与已有目录中的技能；不提供任何修改、删除或重命名入口。"
+        description="以只读方式列出各智能体的内置技能（如 Codex 的 .system）、插件缓存和已有目录里的技能。这里没有修改、删除或重命名入口。"
       >
         <div className="grid h-[62vh] min-h-[380px] grid-cols-[330px_minmax(0,1fr)] overflow-hidden rounded-xl border border-border/80">
           <div className="flex min-h-0 flex-col border-r border-border/75 bg-sidebar/45">
@@ -231,7 +231,7 @@ export default function ProbePanel() {
                   <Lock className="mx-auto size-7 text-muted-foreground/50" aria-hidden="true" />
                   <div className="mt-3 text-[13px] font-medium">只读探查</div>
                   <div className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    从左侧选择一个内置、插件或已有技能，查看其 SKILL.md。这里看到的全部内容都直接来自磁盘上的已有文件，SkillManager 不会修改它们。
+                    从左侧选一个技能查看它的 SKILL.md。这里显示的都是磁盘上已有的文件，SkillManager 不会改动它们。
                   </div>
                 </div>
               </div>
@@ -241,8 +241,8 @@ export default function ProbePanel() {
                   <Lock className="mx-auto size-6 text-muted-foreground/60" aria-hidden="true" />
                   <div className="mt-2 text-[13px] font-semibold">{selected.name} 由 SkillManager 挂载</div>
                   <div className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    这是本软件创建的目录联接，指向 <code className="rounded bg-muted px-1 font-mono">vault/_packs/{selected.packSlug ?? "…"}</code>。
-                    请关闭本窗口后从左侧技能库中查看详情与文档。
+                    这是 SkillManager 创建的目录联接，指向 <code className="rounded bg-muted px-1 font-mono">vault/_packs/{selected.packSlug ?? "…"}</code>。
+                    关掉本窗口，在左侧技能库里查看详情和文档。
                   </div>
                   <div className="mt-2 break-all font-mono text-[10.5px] text-muted-foreground/80">{selected.path}</div>
                 </div>
@@ -306,7 +306,7 @@ export default function ProbePanel() {
         <div className="mt-3 flex items-start gap-2 rounded-xl bg-muted/45 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
           <Lock className="mt-0.5 size-3.5 shrink-0 text-primary/75" aria-hidden="true" />
           <span>
-            探查严格只读：后端只允许读取该智能体目录及其受控的插件/连接器根目录内的 SKILL.md，拒绝越界路径；本应用没有任何修改或删除内置技能的 IPC 命令。
+            探查只读：后端只读取该智能体目录及其插件/连接器根目录内的 SKILL.md，越界路径会被拒绝；应用没有修改或删除内置技能的命令。
           </span>
         </div>
       </DialogContent>

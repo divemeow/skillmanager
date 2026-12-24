@@ -48,7 +48,7 @@ export function DuplicateSkipDialog() {
             已跳过重复或内置技能
           </span>
         }
-        description="以下目标中已经存在同名或内容相同的技能，本次没有为其创建目录联接，也没有修改任何内置或已有技能。"
+        description="这些目标里已经有同名或内容相同的技能，所以这次没有为它们创建目录联接，也没有改动任何已有技能。"
       >
         <div className="max-h-[50vh] space-y-2 overflow-y-auto pr-1">
           {skips.map((skip, index) => {
@@ -73,7 +73,7 @@ export function DuplicateSkipDialog() {
         <div className="mt-4 flex items-start gap-2 rounded-xl bg-muted/45 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
           <Info className="mt-0.5 size-3.5 shrink-0 text-primary/75" aria-hidden="true" />
           <span>
-            其余目标已按正常流程处理。你可以在顶栏「探查内置技能」中只读查看这些已有技能；本应用没有任何修改或删除内置技能的入口。
+            其他目标已照常处理。可以在顶栏「探查内置技能」里只读查看这些已有技能；应用没有修改或删除内置技能的入口。
           </span>
         </div>
         <div className="mt-4 flex justify-end">

@@ -237,6 +237,8 @@ export function OverviewPanel() {
     Boolean(pending[pendingKey("rollbackSkill", pack.slug)]) || Boolean(rollbackTask);
   const hasSource = Boolean(pack.owner && pack.repoSlug);
   const visibleBackups = skillBackups.slice(0, 6);
+  const hasRootSkill = detail.skills.some((skill) => skill.relDir === ".");
+  const hasNestedSkills = detail.skills.some((skill) => skill.relDir !== ".");
 
   const saveSummary = async () => {
     if (tooLong || unchanged) return;
@@ -264,7 +266,7 @@ export function OverviewPanel() {
   const askUpdateSkill = () => {
     requestConfirm({
       title: `更新技能 ${pack.name}？`,
-      description: `将从官方来源下载最新内容，先把当前目录备份到 workspace/_archive/pack-backups/，再替换 vault/_packs/${pack.slug}。\n更新在后台网络通道执行，可查看进度、取消或重试；摘要、分类、适用标签与手动依赖会保留，其他技能与目标目录的挂载不受影响。`,
+      description: `会从官方来源下载最新内容：先把当前目录备份到 workspace/_archive/pack-backups/，再替换 vault/_packs/${pack.slug}。\n更新在后台进行，可以看进度、取消或重试；摘要、分类、适用标签和手动依赖都会保留，其他技能和目标目录的挂载不受影响。`,
       confirmLabel: "下载并更新",
       onConfirm: async () => {
         await useAppStore.getState().updateSkill(pack.slug);
@@ -275,7 +277,7 @@ export function OverviewPanel() {
   const askRollback = (backup: SkillBackup) => {
     requestConfirm({
       title: `将 ${pack.name} 回滚到 ${backup.createdAt} 的备份？`,
-      description: `当前版本会先备份到 workspace/_archive/pack-backups/（之后仍可再次更新回来），然后用 ${backup.name} 替换 vault/_packs/${pack.slug} 并重新扫描。\n摘要、分类与目标目录的挂载保持不变；回滚在后台本地通道执行。`,
+      description: `当前版本会先备份到 workspace/_archive/pack-backups/（之后仍可再更新回来），再用 ${backup.name} 替换 vault/_packs/${pack.slug} 并重新扫描。\n摘要、分类和目标目录的挂载保持不变；回滚在本机后台执行。`,
       confirmLabel: "回滚到此备份",
       onConfirm: async () => {
         await useAppStore.getState().rollbackSkill(pack.slug, backup.name);
@@ -291,7 +293,7 @@ export function OverviewPanel() {
             <Layers className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <span>
               <strong className="font-semibold">组合技能：</strong>
-              这是一组互为依赖的底层技能，由主技能自动带出，通常不需要单独挂载；挂载时也只创建一条顶层目录联接。
+              一组互为依赖的底层技能，由主技能自动带出，通常不用单独挂载。挂载后每个子技能会在目标目录里各有一条联接，可以直接用 /子技能名 引用。
             </span>
           </div>
         )}
@@ -321,7 +323,7 @@ export function OverviewPanel() {
                 variant="outline"
                 size="sm"
                 onClick={() => void copySummaryPrompt()}
-                title="复制包含技能描述与 SKILL.md 片段的提示词，自行粘贴给任意 AI 补全，应用不会自动发送内容"
+                title="复制包含技能描述和 SKILL.md 片段的提示词，自己粘给任意 AI 补全；应用不会自动发送内容"
               >
                 <Copy className="size-3.5" aria-hidden="true" />
                 复制 AI 补全提示词
@@ -396,7 +398,7 @@ export function OverviewPanel() {
             </p>
           ) : (
             <div className="mt-3 rounded-xl border border-dashed border-border bg-background/35 px-3.5 py-3 text-[12.5px] leading-relaxed text-muted-foreground">
-              暂无中文概述。新安装的技能默认没有概述：可以点击「补全概述」手动填写，或复制 AI 补全提示词交给任意 AI 生成后粘贴回来。
+              还没有中文概述。新装的技能默认不带概述：可以点「补全概述」自己写，或复制 AI 补全提示词，让任意 AI 生成后粘贴回来。
             </div>
           )}
 
@@ -528,8 +530,21 @@ export function OverviewPanel() {
             </span>
           </div>
           <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
-            每个目标只创建一条顶层目录联接 <code className="rounded bg-muted px-1 font-mono">{"<目标目录>/<slug>"}</code> →{" "}
-            <code className="rounded bg-muted px-1 font-mono">vault/_packs/&lt;slug&gt;</code>，全部子技能随目录整体可见；撤下只移除联接，技能文件本体永不移动或删除。
+            {hasNestedSkills ? (
+              <>
+                这个条目的 <code className="rounded bg-muted px-1 font-mono">SKILL.md</code> 在子目录里，挂载时会给每个子技能各建一条目录联接{" "}
+                <code className="rounded bg-muted px-1 font-mono">{"<目标目录>/<子技能名>"}</code> →{" "}
+                <code className="rounded bg-muted px-1 font-mono">vault/_packs/&lt;slug&gt;/…</code>
+                ，智能体就能在 <code>/</code> 菜单里直接引用；遇到同名冲突会自动加{" "}
+                <code className="rounded bg-muted px-1 font-mono">{pack.slug}--</code> 前缀。撤下只移除联接，技能文件本体不动。
+              </>
+            ) : (
+              <>
+                每个目标创建一条目录联接 <code className="rounded bg-muted px-1 font-mono">{"<目标目录>/<slug>"}</code> →{" "}
+                <code className="rounded bg-muted px-1 font-mono">vault/_packs/&lt;slug&gt;</code>；撤下只移除联接，技能文件本体不动。
+              </>
+            )}
+            {hasRootSkill && hasNestedSkills && " 根目录的 SKILL.md 仍以包名创建一条顶层联接。"}
           </p>
           <div className="grid gap-2 sm:grid-cols-2">
             {detail.agents.map((agent) => {
@@ -676,7 +691,7 @@ export function OverviewPanel() {
             </span>
           </div>
           <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
-            应用不会把 Python / Node 等运行时打进便携包，也不会自动安装或修改系统 PATH：只查找本机已安装的依赖（包括旧版目录{" "}
+            应用不打包 Python / Node 运行时，也不会自动安装或修改系统 PATH；它只查找本机已有的依赖（包括旧版{" "}
             <code className="rounded bg-muted px-1 font-mono">_deps/</code>），缺失时给出官方安装方式。
           </p>
           {detail.externalDeps.length === 0 ? (
@@ -821,13 +836,13 @@ export function OverviewPanel() {
               )}
               {!update && (
                 <div className="text-[11.5px] leading-relaxed text-muted-foreground">
-                  点击「检查更新」会通过 GitHub 提交订阅探测 {pack.owner}/{pack.repoSlug} 的最新提交；首次检查只记录远端基线，再次检查才判断更新。更新前会把旧目录备份到 workspace/_archive/pack-backups/。
+                  点「检查更新」会用 GitHub 提交订阅探测 {pack.owner}/{pack.repoSlug} 的最新提交。第一次检查只记录远端基线，之后再检查才判断有没有更新。更新前会把旧目录备份到 workspace/_archive/pack-backups/。
                 </div>
               )}
             </div>
           ) : (
             <div className="rounded-xl border border-dashed border-border bg-background/35 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
-              该技能没有登记 GitHub 来源仓库（可能是本地导入或旧版元数据缺失来源），无法在线检查更新。
+              这个技能没有登记 GitHub 来源仓库（可能是本地导入的，或旧元数据里缺了来源），所以没法在线检查更新。
               {pack.url && (
                 <button
                   type="button"
@@ -881,7 +896,7 @@ export function OverviewPanel() {
             </div>
             {skillBackups.length === 0 ? (
               <div className="mt-2 text-[11.5px] leading-relaxed text-muted-foreground">
-                还没有历史备份。更新技能时会自动把旧版本备份到这里，可用于一键回滚。
+                还没有历史备份。更新技能时会自动把旧版本备份到这里，之后可以一键回滚。
               </div>
             ) : (
               <ul className="mt-2 space-y-1.5">
@@ -938,7 +953,7 @@ export function OverviewPanel() {
 
         <div className="flex items-center gap-2 px-1 text-[11px] leading-relaxed text-muted-foreground">
           <FolderOpen className="size-3.5 shrink-0" aria-hidden="true" />
-          所有路径由 Rust 后端规范化并校验位于 <code className="rounded bg-muted px-1 font-mono">vault/_packs</code> 内；遇到真实目录或外部链接会拒绝覆盖。外部链接仅经系统默认浏览器打开。
+          路径都由 Rust 后端规范化，并检查确实位于 <code className="rounded bg-muted px-1 font-mono">vault/_packs</code> 内；遇到真实目录或外部链接会拒绝覆盖。外部链接只用系统默认浏览器打开。
         </div>
       </div>
     </div>

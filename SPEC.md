@@ -1,9 +1,9 @@
-# SkillManager V1.3.3 规格说明书（SPEC）
+# SkillManager V1.3.4 规格说明书（SPEC）
 
-> 状态：V1.3.3 增量已锁定（V1.0.0 基线 + §13 / §14 / §15 / §16 / §17 / §18 增补）  
+> 状态：V1.3.4 增量已锁定（V1.0.0 基线 + §13 / §14 / §15 / §16 / §17 / §18 / §19 增补）  
 > 生效日期：2026-12-24（V1.0.0 基线 2026-12-19）  
 > 规格地位：**文档即源码。SPEC 是唯一真实数据源。** 任何实现必须先能追溯到本文件中的条款；实现需要偏离时，先修改本 SPEC、写明理由与影响，再改代码。  
-> **优先级：§18 是 V1.3.3 的增量规格，与前文（含 §13–§17）冲突时一律以 §18 为准；§17 优先于 §16，§16 优先于 §15，§15 优先于 §14，§14 优先于 §13，§13 仍优先于 §1–§11。**  
+> **优先级：§19 是 V1.3.4 的增量规格，与前文（含 §13–§18）冲突时一律以 §19 为准；§18 优先于 §17，§17 优先于 §16，§16 优先于 §15，§15 优先于 §14，§14 优先于 §13，§13 仍优先于 §1–§11。**  
 > 诊断依据：`DIAGNOSIS.md`（阶段 0 输出）
 
 ---
@@ -473,6 +473,7 @@ npm run bench:ui
 | 2026-12-20 | 1.2.0 | 新增 §14（优先级最高）：ZIP 多选与批量安装（`install_skills_batch`）；技能元数据/官方链接编辑与 schema v3 回填；批量元数据 JSON 导入与 AI 提示词；GitHub 仓库链接安装（`kind=github`）；从 GitHub 链接探查仓库级基础元数据；v1.2.0 发布与自更新验证 |
 | 2026-12-23 | 1.3.0 | 新增 §15（优先级最高）：重新引入「技能包」作为**类型标签**（`kind=skill/bundle`，schema v4 + `kind_source`），按 SKILL.md 布局自动判定、可手动/批量导入修正且重扫不覆盖；安装结果与列表/详情/编辑界面区分技能与技能包；元数据 AI 提示词按类型分别指导整包/单技能概述。**修订 §13 的「不再使用技能包概念」**：理由——GitHub 上大量仓库是多技能合集，与单技能仓库不加区分会误导安装与元数据生成；技能包只是类型标签，挂载模型不变（仍一条顶层联接 + 总开关，§13.3 不变更） |
 | 2026-12-23 | 1.3.1 | 新增 §16（优先级最高）：GitHub 链接安装改为后台异步任务（`start_install_jobs` / `list_install_jobs` / `cancel_install_job` / `clear_finished_install_jobs` + `install-job:update` 事件 + 顶栏「安装任务」入口与进度/取消 UI），不再用模态框阻塞页面；GitHub 解析增强（`/blob/<分支>/…/SKILL.md` 链接、单技能仓库根 SKILL.md 重复副本去重、无可解析 SKILL.md/下载失败时给出明确提示与手动安装引导）；版本号规则改为每次更新递增 0.0.1（1.3.0 → 1.3.1：patch 位 +1） |
+| 2026-12-24 | 1.3.4 | 新增 §19（优先级最高）：**修订 §13.3/§15 的挂载模型**——根目录含 `SKILL.md` 的条目仍挂一条顶层联接；`SKILL.md` 全在子目录中的条目（技能包、嵌套单技能）改为每个子技能一条目录联接，使智能体的 `/` 斜杠菜单能发现并引用子技能；跨包/已有同名冲突自动加 `<slug>--` 前缀或按子技能跳过；`reconcile_mounts` 把旧整包联接迁移为子技能联接并清理失效/重复联接；`ToggleResult.mounted_links` 与界面可引用提示；按 humanizer 方法重写 README 与应用内中文描述性文案 |
 | 2026-12-24 | 1.3.3 | 新增 §18（优先级最高）：技能更新闭环——单个技能更新改为统一后台任务 `skill_update`（`start_skill_update`，网络通道串行、进度/取消/自动重试），移除同步命令 `update_skill`；批量更新全部可更新技能 `start_skill_updates` 与 `FilterCounts.updates` / 左侧「全部更新 (N)」确认入口；`_archive/pack-backups/` 旁车元数据、`list_skill_backups` 历史备份列表与本地任务 `skill_rollback`（`start_skill_rollback`）一键回滚，回滚前自动备份当前版本并可再次更新 |
 | 2026-12-24 | 1.3.2 | 新增 §17（优先级最高）：统一后台任务调度（network 串行 / local 并行、失败自动重试退避、手动重试、取消；install / skill_update_scan / app_update_download / agent_scan / probe_scan 五类任务与 `task:update` 事件；`TasksDialog` 取代安装任务面板）；自动扫描更新开关与可填写 1–365 天间隔（空闲 5 秒入队、记录 `last_skill_scan_at`）；技能名/来源仓库链接复制；左侧名称下方显示「仓库\名称」；概览精简为「技能包（拥有 N 个子技能）」并删除旧顶层技能说明；挂载目标手动添加目录与后台扫描候选（用户确认后添加）；系统托盘留存与开机自启（默认关闭，HKCU Run `--hidden` 仅托盘启动）；移除「有风险」筛选并左对齐「全部分类」；分类管理（新增/重命名/删除并同步主界面）；探查内置技能单行下拉与后台扫描按钮 |
 
@@ -835,3 +836,54 @@ npm run bench:ui
 - `npm run verify:web` 通过；store 测试覆盖技能更新任务入队与终态刷新、全部更新、历史备份加载与回滚（含版本恢复）。
 - 版本号三处一致为 `1.3.3`；`CHANGELOG.md` 增加 `1.3.3 - 2026-12-24`；tag `v1.3.3`；Release v1.3.3 含安装器、便携 zip、SHA256SUMS。
 - 真实 exe 验证：隔离安装目录下验证后台任务面板显示更新/回滚任务类型、历史备份列表与回滚确认流程（可用本地构造的备份目录）；`D:\APP\SkillManager` 通过应用内「设置 → 应用更新」从 v1.3.2 升级到 v1.3.3，`data/` 保留。
+
+---
+
+## 19. V1.3.4 增量规格（2026-12-24，优先级最高）
+
+> 需求来源：用户反馈技能包挂载后无法通过智能体的 `/` 斜杠菜单引用（单个技能正常），由维护者主导本版迭代；同时要求按 humanizer 方法重写软件自身的中文描述文案。**根因**：智能体按 `<技能目录>/<名称>/SKILL.md` 一级结构发现技能；技能包的 `SKILL.md` 位于 `skills/<名称>/` 或 `skills/<分类>/<名称>/` 等子目录，整包一条顶层联接时 `/` 菜单里什么也看不到（不是安装错误，也不是链接到了错误位置）。**本节修订 §13.3 / §15 的「每个顶层条目只有一条顶层目录联接」挂载模型**：根目录含 `SKILL.md` 的条目保持一条顶层联接；`SKILL.md` 全部位于子目录的条目改为每个子技能一条目录联接。版本号按 §16 规则递增为 1.3.4。
+
+### 19.1 挂载单元（Skill Unit）与命名
+
+- **`collect_skill_units(packs_root, slug) -> Vec<SkillUnit>`**（`mounts.rs`）：`SkillUnit { rel_dir, default_name, target }`。
+  - 包根目录直接包含 `SKILL.md`（大小写不敏感）→ 单元 `rel_dir="."`、`default_name=slug`、`target=包根目录`（与旧行为一致）。
+  - 递归遍历包内子目录（跳过 `.git`/`node_modules`/`__macosx`/`.github`/`.ds_store`、符号链接；深度 ≤8、访问目录数 ≤2000），凡直接包含 `SKILL.md` 的目录 → 单元 `rel_dir=<正斜杠相对路径>`、`default_name=<目录名>`、`target=<该目录>`；按 `rel_dir` 排序（`.` 在前）。
+  - `SKILL.md` 位于子目录的单技能条目同样按子技能单元挂载（修复这类条目挂载后同样不可见的问题）。
+- **挂载位置**：每个单元在目标目录创建 `<agent.path>/<name>` → `<单元 target>` 的目录联接。`name` 规则：
+  - 根单元固定为 `<slug>`；被真实目录/外部链接占用时按旧规则报 `CONFLICT`（不覆盖）。
+  - 子技能单元依次尝试：`<目录名>` → `<slug>--<目录名>` → `<slug>--<父目录名>--<目录名>`（父目录为非 `skills` 的中间目录时）→ `<slug>--<目录名>-2..20`；取第一个在目标目录中不存在（不跟随链接判断）或已是指向同一单元的自有联接的名字；被其它自有联接、真实目录/文件或外部链接占用则继续尝试下一个。名字经 `scanner::sanitize_mount_candidate` 规范并满足 `validate_mount_name`（≤120 字符）。
+  - 幂等：同一单元已有任意自有联接指向其目标（含带前缀的名字）时复用该联接，不新建。
+- **重复/内置检测按单元进行**：根单元沿用 `probe::find_duplicate_for_pack`；子技能单元新增 `probe::find_duplicate_for_subskill(packs_root, slug, rel_dir, probe)`（按子技能目录名与 frontmatter `name` 匹配目标目录中非 `managed` 的已有/内置/插件技能，按 SKILL.md 规范化 SHA-256 判定 `*_identical` / `*_conflict`）。命中则跳过该单元并记入 `ToggleResult.skipped`，不创建联接、不改动已有技能；同一技能包的其它子技能继续挂载。若请求的包没有任何可挂载单元（全部命中重复且未挂载）→ 早退返回 `enabled=false` 与 `skipped`（不启用依赖）。
+- **`ToggleResult` 新增 `mounted_links: Vec<String>`**：启用后请求包在当前目标上的全部联接名（新建或已存在）。
+- **依赖、回滚、多目标**：`closure_order` 与 `batch_set_enabled` / `toggle_for_agents` / `clear_agent` 语义不变；任一单元 `ensure_link` 失败则回滚本次新建的全部联接并删除本次新增的 `mounts` 行；`warnings` 仍用于「同时启用了依赖技能」与子技能命名失败提示。
+
+### 19.2 撤下与校准（reconcile_mounts）
+
+- **`disable_pack`**：扫描目标目录中所有自有联接（指向 `packs_root` 内、归属该 `slug` 的任意深度子目录），全部 preflight 通过后逐个移除（失败则还原本次已移除的联接），删除 `mounts` 行；不触碰真实目录与外部链接。
+- **`reconcile_mounts`**：以磁盘事实为准重建 `mounts`：
+  - 自有联接目标位于某已知包的某个当前单元目录 → 合法联接（记录 `pack_slug/agent_id`）。
+  - 自有联接目标 = 某包根目录，而该包没有根 `SKILL.md`（V1.3.2/V1.3.3 的旧整包联接）→ 旧整包联接：移除后按 19.1 为全部单元建联接（至少一个成功才计入挂载），并写入迁移提示 warning。
+  - 自有联接目标既不是当前单元目录、也不是待迁移的整包根目录（如更新后子技能被移除）→ 失效自有联接，移除并写入 `warnings`。
+  - 对已挂载的包补齐缺失单元联接（命名规则同 19.1）；同一单元存在多条自有联接时保留名字排序靠前的一条并移除其余。
+  - 重建 `mounts` 表；`warnings` 提示失败与清理原因。
+- **probe 展示**：`probe_agent` 中自有联接的 `managed` 项 `name` 取联接名（子技能联接显示子技能名而非包名），`pack_slug` 仍为首段包 slug。
+
+### 19.3 界面提示与 store
+
+- 挂载成功 toast：技能包/组合技能挂载成功后，在「已挂载 X · 目标：…」后补充 `· 已挂载 N 个子技能，可在智能体里用 /子技能名 引用（如 /<首个联接名>）`；单技能保持原提示。
+- 概览「挂载」卡片说明改为：根目录含 `SKILL.md` 的条目创建一条顶层联接；子技能位于子目录的技能包为每个子技能创建一条联接（同名冲突时自动加 `技能包名--` 前缀），因此可在智能体的 `/` 菜单里直接引用；撤下移除该包全部联接，不移动或删除技能文件本体。
+- 组合技能提示保留；`DuplicateSkipDialog` 复用显示按子技能跳过的条目（`slug` 为所属包）。
+- Mock 同步：`set_pack_enabled` / `batch_set_enabled` 返回 `mountedLinks`（技能包/组合技能返回其子技能名列表，单技能返回 `[slug]`）。
+
+### 19.4 文案重写（humanizer）
+
+- 按 humanizer 技能的方法重写**面向用户的中文描述性文案**：`README.md` 的叙述与功能说明；应用内说明段落、提示语、空状态与确认对话框描述（Onboarding、Sidebar、DetailPane、OverviewPanel、SettingsDialog、TasksDialog、ProbePanel、SecurityPanel、SkillDocPanel、ImportSkillDialog、MetadataImportDialog、EditProfileDialog、DuplicateSkipDialog、TargetBar、TitleBar、App 等组件）以及 store 中用作说明的 toast 文案。
+- 保留：按钮/字段标签、aria-label、命令名、路径、数字与单位、许可与链接、AI 提示词模板（`prompts.ts`，属指令性技术文本）、错误码与错误语义、SPEC/CHANGELOG/AGENTS 等工程记录文档（除挂载模型相关的事实修订）。
+- 重写原则：删去空泛转折与口号（「并非……而是」「不仅仅是……」「真正的……」）、舞台式开场、强行三段式、装饰性加粗、夸大意义和营销词；直接说清功能、操作与限制；保留全部事实、数字、限制与失败提示。断言旧文案的测试与脚本同步更新。
+
+### 19.5 V1.3.4 验收
+
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` 通过；新增/更新测试覆盖：技能包子技能逐个联接（主名、幂等、撤下清理全部联接）、跨包同名冲突自动 `<slug>--` 前缀、与已有/内置同名技能按子技能跳过（`skipped`）但不影响其它子技能、依赖先序与失败回滚、旧整包联接校准迁移为子技能联接、失效联接清理、`mounted_links` 返回。
+- `npm run verify:web` 通过；store 测试覆盖技能包挂载 toast 可引用提示与 `mountedLinks`；文案断言同步。
+- 版本号三处一致为 `1.3.4`；`CHANGELOG.md` 增加 `1.3.4 - 2026-12-24`；tag `v1.3.4`；Release v1.3.4 含安装器、便携 zip、SHA256SUMS。
+- 真实 exe 验证：隔离安装目录下挂载真实技能包（如 superpowers / skills），核对目标目录出现子技能联接（`<目标目录>/<子技能名>/SKILL.md` 可读）、跨包同名子技能获得 `skills--…` 前缀、撤下后全部联接移除且源目录完好；`D:\APP\SkillManager` 通过应用内「设置 → 应用更新」从 v1.3.3 升级到 v1.3.4，`data/` 与技能库保留，首次启动把旧整包联接迁移为子技能联接。

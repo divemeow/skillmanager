@@ -491,9 +491,9 @@ describe("app store golden paths (mock backend)", () => {
     await store.getState().checkAppUpdate();
     const info = store.getState().appUpdate;
     expect(info?.status).toBe("update_available");
-    expect(info?.latestVersion).toBe("1.3.4");
+    expect(info?.latestVersion).toBe("1.3.5");
 
-    await store.getState().downloadAppUpdate("SkillManager_1.3.4_x64-setup.exe");
+    await store.getState().downloadAppUpdate("SkillManager_1.3.5_x64-setup.exe");
     const downloadStarted = Date.now();
     while (
       !store.getState().appUpdate?.downloadedPath &&
@@ -501,7 +501,7 @@ describe("app store golden paths (mock backend)", () => {
     ) {
       await new Promise((resolve) => setTimeout(resolve, 15));
     }
-    expect(store.getState().appUpdate?.downloadedPath).toContain("SkillManager_1.3.4_x64-setup.exe");
+    expect(store.getState().appUpdate?.downloadedPath).toContain("SkillManager_1.3.5_x64-setup.exe");
     expect(store.getState().tasks.some((task) => task.taskType === "app_update_download" && task.status === "succeeded")).toBe(true);
     await store.getState().installAppUpdate();
     expect(store.getState().toasts.at(-1)?.title).toContain("正在退出并安装更新");
@@ -594,5 +594,22 @@ describe("app store golden paths (mock backend)", () => {
     // With nothing left to update the command reports a readable error.
     expect(await store.getState().startAllSkillUpdates()).toBe(false);
     expect(store.getState().toasts.at(-1)?.title).toBe("批量更新技能失败");
+  });
+
+  it("tells the user how to reference sub-skills after mounting a bundle or companion", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    await store.getState().setSelectedAgentIds(["workbuddy"]);
+    await store.getState().togglePack("_companions", true);
+    const toast = store.getState().toasts.at(-1);
+    expect(toast?.kind).toBe("success");
+    expect(toast?.title).toContain("已挂载");
+    expect(toast?.message).toContain("已挂载 3 个子技能");
+    expect(toast?.message).toContain("/grilling");
+
+    await store.getState().togglePack("humanizer-zh", true);
+    const single = store.getState().toasts.at(-1);
+    expect(single?.title).toContain("已挂载");
+    expect(single?.message).not.toContain("子技能");
   });
 });

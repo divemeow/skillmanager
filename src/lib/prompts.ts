@@ -25,7 +25,7 @@ export function buildMetadataBatchPrompt(
       ? `\n…其余 ${chosen.length - 300} 个已安装条目未列出；请以我提供的 slug 或链接为准。`
       : "";
   return [
-    "你是 SkillManager 技能库的元数据编辑。SkillManager 中的顶层条目分两种类型：「技能」（目录内只有一个 SKILL.md）与「技能包」（整合多个子技能的合集，常见于 GitHub 上的 skills 合集仓库；子技能不单独挂载，整包由一个总开关挂载）。请根据我提供的链接、仓库信息与下方已安装列表，为每个条目生成可直接导入 SkillManager 的元数据 JSON。",
+    "你是 SkillManager 技能库的元数据编辑。SkillManager 中的顶层条目分两种类型：「技能」（目录内只有一个 SKILL.md）与「技能包」（整合多个子技能的合集，常见于 GitHub 上的 skills 合集仓库；挂载和撤下由整包一个总开关控制）。请根据我提供的链接、仓库信息与下方已安装列表，为每个条目生成可直接导入 SkillManager 的元数据 JSON。",
     '只输出一个合法 JSON 数组（或 {"skills":[...]}），不要 Markdown 代码围栏、注释或额外解释。',
     "",
     "每个条目对象字段：",
@@ -82,7 +82,7 @@ export function buildSummaryPrompt(
   return [
     "你是一名严谨的技术文档编辑。请根据下面的资料，为 SkillManager 技能库中的这个条目生成结构化中文资料。",
     isBundle
-      ? `该条目是「${packKindLabel(pack.kind)}」：一个整合了 ${pack.skillCount} 个子技能的合集目录，整包由一个总开关挂载。概述必须面向整包：概括主题与覆盖范围，点名 3–8 个代表性子技能，说明适合谁整包安装；不要只描述其中某一个子技能。`
+      ? `该条目是「${packKindLabel(pack.kind)}」：一个整合了 ${pack.skillCount} 个子技能的合集目录，挂载和撤下由整包一个总开关控制。概述必须面向整包：概括主题与覆盖范围，点名 3–8 个代表性子技能，说明适合谁整包安装；不要只描述其中某一个子技能。`
       : "该条目是「技能」：目录内只有一个 SKILL.md。概述面向这个技能本身：说明解决什么问题、适合什么场景、有哪些明显限制。",
     "只输出一个合法的 JSON 对象，不要包含 Markdown 代码围栏或额外解释；该 JSON 可直接粘贴到 SkillManager 的「批量元数据」导入框。",
     "",

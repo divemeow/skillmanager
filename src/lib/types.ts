@@ -340,6 +340,7 @@ export interface ToggleResult {
   addedPacks: string[];
   warnings: string[];
   skipped: DuplicateSkip[];
+  mountedLinks?: string[];
 }
 
 export interface BatchFailure {

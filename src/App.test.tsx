@@ -105,7 +105,7 @@ describe("App end-to-end shell (mock backend)", () => {
       { timeout: 3000 },
     );
     expect(screen.getByText("SHELL_PIPE_EXEC")).toBeInTheDocument();
-    expect(screen.getByText("启发式静态审计，非安全保证：")).toBeInTheDocument();
+    expect(screen.getByText("启发式静态审计，不是安全保证：")).toBeInTheDocument();
     expect(screen.getByText("脚本与权限")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /复制 AI 安全复核提示词/ })).toBeInTheDocument();
   });

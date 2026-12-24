@@ -176,7 +176,7 @@ const PackRow = memo(function PackRow({
         )}
         title={pack.summary}
       >
-        {pack.summary || "暂无中文概述，可在右侧概览中补全。"}
+        {pack.summary || "还没有中文概述，可以在右侧概览里补全。"}
       </p>
 
       <div className="mt-auto flex min-w-0 items-center gap-1.5">
@@ -351,7 +351,7 @@ export function Sidebar() {
     if (selection.length === 0) return;
     requestConfirm({
       title: `从 ${selectedLabels} 撤下 ${selection.length} 个技能？`,
-      description: `将移除所选 ${selection.length} 个技能在 ${selectedLabels} 中的顶层目录联接。\n技能文件本体与其他智能体上的挂载保持不变。`,
+      description: `会移除所选 ${selection.length} 个技能在 ${selectedLabels} 里的全部目录联接。\n技能文件本身和其他智能体上的挂载不受影响。`,
       confirmLabel: `撤下 ${selection.length} 个技能`,
       destructive: true,
       onConfirm: async () => {
@@ -364,7 +364,7 @@ export function Sidebar() {
     if (updateCandidateCount <= 0) return;
     requestConfirm({
       title: `更新全部 ${updateCandidateCount} 个可更新技能？`,
-      description: `将通过官方 GitHub 来源依次更新 ${updateCandidateCount} 个技能，每个技能更新前都会把旧版本备份到 workspace/_archive/pack-backups/。\n更新在后台网络通道串行执行，不会阻塞界面；可在「后台任务」查看进度、取消或重试，更新后也可以在技能概览中一键回滚。`,
+      description: `会按顺序从各自的 GitHub 来源更新这 ${updateCandidateCount} 个技能，每个技能更新前都会把旧版本备份到 workspace/_archive/pack-backups/。\n更新在后台逐个执行，不会卡住界面；进度、取消和重试都在「后台任务」里，更新后也可以回到旧版本。`,
       confirmLabel: `更新 ${updateCandidateCount} 个技能`,
       onConfirm: async () => {
         await startAllSkillUpdates();
@@ -463,7 +463,7 @@ export function Sidebar() {
               type="button"
               onClick={askUpdateAll}
               aria-label={`全部更新 ${updateCandidateCount} 个可更新技能`}
-              title="依次更新全部可更新技能：每个技能更新前自动备份旧版本，可在后台任务中取消或重试"
+              title="按顺序更新所有可更新的技能；更新前自动备份旧版本，可在后台任务里取消或重试"
               className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-warning/35 bg-warning-bg px-2 text-[11px] font-medium text-warning outline-none transition hover:border-warning/60 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ArrowDownToLine className="size-3" aria-hidden="true" />
@@ -499,8 +499,8 @@ export function Sidebar() {
                 <div className="mt-3 text-[13px] font-semibold">没有匹配的结果</div>
                 <div className="mt-1 text-xs leading-relaxed text-muted-foreground">
                   {hasActiveFilters
-                    ? "试试缩短关键词，或清除分类与状态筛选。"
-                    : "当前技能库还没有索引到技能。确认 workspace 的 vault/_packs 中有 SKILL.md，或点击右上角重新扫描。"}
+                    ? "换个更短的关键词，或清除分类和状态筛选。"
+                    : "技能库里还没有索引到技能。确认 workspace 的 vault/_packs 里有 SKILL.md，然后点右上角的重新扫描。"}
                 </div>
                 {hasActiveFilters && (
                   <Button variant="outline" size="sm" className="mt-3" onClick={() => void resetFilters()}>

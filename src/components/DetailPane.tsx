@@ -88,7 +88,7 @@ function EmptyDetail() {
         </div>
         <h2 className="mt-4 text-[17px] font-semibold tracking-tight">选择一个技能开始</h2>
         <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">
-          从左侧列表选择顶层技能，查看中文概述、子技能文档、运行环境依赖与启发式安全审计；开关会把整个技能目录挂载到顶栏所选的全部目标。
+          从左侧选一个技能，查看中文概述、子技能文档、运行环境依赖和安全审计。右侧开关会按顶栏选中的目标挂载或撤下。
         </p>
       </div>
     </div>
