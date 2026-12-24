@@ -24,6 +24,7 @@
 - `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；`cargo test` 99 passed / 0 failed / 2 ignored（新增挂载单元、跨包前缀、子技能查重跳过、旧整包联接迁移、失效/重复联接清理与缺失补齐测试）。
 - 发布产物：`skillmanager.exe` 12,694,528 bytes；`SkillManager_1.3.4_x64-setup.exe` 6,297,202 bytes（SHA-256 `1a20216bd03ddd5743b48ff32b6369d3d8807fd1ad1fea094e96ea63be96f231`）；`SkillManager_1.3.4_x64-portable.zip` 5,677,446 bytes（SHA-256 `1bd433d33ba580e6050bc68e5a1fb2342079da7079a63402c45411392159e25b`）；`RELEASE_CHAIN_OK version=1.3.4`；构建后 exe/安装器扫描无本机用户名路径。
 - 真实 release exe 隔离验证 `VERIFY_134_OK`：技能包按子技能建联接（superpowers 15、agent-skills 26、同名 `agent-skills--test-driven-development`）、撤下只清自己的联接、根技能一条顶层联接、子技能查重跳过（14 联接 + `existing_conflict`，已有目录不动）、旧整包联接校准迁移（15 联接且仍显示已挂载）、概览新文案与界面挂载 toast「已挂载 15 个子技能 … /brainstorming」。
+- 本机 `D:\APP\SkillManager` 应用内更新实测（v1.3.3 → v1.3.4，`UPDATE_TEST_OK`）：经「设置 → 应用更新」检查到 v1.3.4、后台任务下载安装器并「退出并安装」静默升级；更新后 exe/界面版本均为 `1.3.4`，首次启动扫描把 `~/.claude/skills` 里旧的 `superpowers` 整包联接迁移为 15 个子技能联接（`gh` / `humanizer` 顶层联接保留，共 17 个），`data/skillmanager.db` 保持 schema v4 与 7 个技能/技能包记录，技能库 1,319 个文件哈希全部不变。
 
 ## 1.3.3 - 2026-12-24
 
