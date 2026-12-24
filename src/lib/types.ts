@@ -120,6 +120,7 @@ export interface FilterCounts {
   all: number;
   enabled: number;
   risk: number;
+  updates: number;
 }
 
 export interface PackListItem {
@@ -430,7 +431,15 @@ export interface InstallResult {
 
 export interface BackgroundTask {
   id: string;
-  taskType: "install" | "skill_update_scan" | "app_update_download" | "agent_scan" | "probe_scan" | string;
+  taskType:
+    | "install"
+    | "skill_update_scan"
+    | "skill_update"
+    | "skill_rollback"
+    | "app_update_download"
+    | "agent_scan"
+    | "probe_scan"
+    | string;
   lane: "network" | "local" | string;
   title: string;
   source: string;
@@ -543,6 +552,15 @@ export interface SkillUpdateResult {
   backupPath: string;
   subSkills: number;
   message: string;
+}
+
+export interface SkillBackup {
+  name: string;
+  slug: string;
+  path: string;
+  createdAt: string;
+  version: string;
+  reason: string;
 }
 
 export interface SkillUpdateProgressEvent {

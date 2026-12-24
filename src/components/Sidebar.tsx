@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  ArrowDownToLine,
   Check,
   ChevronDown,
   Minus,
@@ -301,6 +302,8 @@ export function Sidebar() {
   const clearSelection = useAppStore((s) => s.clearSelection);
   const batchSet = useAppStore((s) => s.batchSet);
   const requestConfirm = useAppStore((s) => s.requestConfirm);
+  const startAllSkillUpdates = useAppStore((s) => s.startAllSkillUpdates);
+  const updateCandidateCount = counts.updates ?? 0;
 
   const handleSelectPack = useCallback(
     (slug: string) => {
@@ -353,6 +356,18 @@ export function Sidebar() {
       destructive: true,
       onConfirm: async () => {
         await useAppStore.getState().batchSet(false);
+      },
+    });
+  };
+
+  const askUpdateAll = () => {
+    if (updateCandidateCount <= 0) return;
+    requestConfirm({
+      title: `更新全部 ${updateCandidateCount} 个可更新技能？`,
+      description: `将通过官方 GitHub 来源依次更新 ${updateCandidateCount} 个技能，每个技能更新前都会把旧版本备份到 workspace/_archive/pack-backups/。\n更新在后台网络通道串行执行，不会阻塞界面；可在「后台任务」查看进度、取消或重试，更新后也可以在技能概览中一键回滚。`,
+      confirmLabel: `更新 ${updateCandidateCount} 个技能`,
+      onConfirm: async () => {
+        await startAllSkillUpdates();
       },
     });
   };
@@ -438,12 +453,26 @@ export function Sidebar() {
           </div>
         </div>
 
-        <div className="flex items-center justify-between px-4 pb-1.5 pt-2.5 text-[11px] text-muted-foreground">
-          <span className="font-tabular">
+        <div className="flex items-center justify-between gap-2 px-4 pb-1.5 pt-2.5 text-[11px] text-muted-foreground">
+          <span className="min-w-0 truncate font-tabular">
             {formatNumber(packTotal)} 个技能
             {query.trim() && <span className="ml-1 text-muted-foreground/75">· 搜索 “{query.trim()}”</span>}
           </span>
-          <span className="truncate pl-2 text-muted-foreground/70">开关作用于全部所选目标</span>
+          {updateCandidateCount > 0 ? (
+            <button
+              type="button"
+              onClick={askUpdateAll}
+              aria-label={`全部更新 ${updateCandidateCount} 个可更新技能`}
+              title="依次更新全部可更新技能：每个技能更新前自动备份旧版本，可在后台任务中取消或重试"
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-warning/35 bg-warning-bg px-2 text-[11px] font-medium text-warning outline-none transition hover:border-warning/60 focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <ArrowDownToLine className="size-3" aria-hidden="true" />
+              全部更新
+              <span className="font-tabular">({updateCandidateCount})</span>
+            </button>
+          ) : (
+            <span className="truncate pl-2 text-muted-foreground/70">开关作用于全部所选目标</span>
+          )}
         </div>
 
         <div className="relative min-h-0 flex-1">

@@ -1,9 +1,9 @@
-//! Unified background task queue (SPEC §17).
+//! Unified background task queue (SPEC §17, §18).
 //!
 //! All long-running work goes through one store with two lanes:
-//! - `network` (GitHub installs, skill-update scan, app-update download): serial (limit 1)
-//!   with automatic retry/backoff on transient I/O errors.
-//! - `local` (agent-directory scan, built-in probe scan): up to 2 tasks in parallel.
+//! - `network` (GitHub installs, skill-update scan, skill update, app-update download): serial
+//!   (limit 1) with automatic retry/backoff on transient I/O errors.
+//! - `local` (agent-directory scan, built-in probe scan, skill rollback): up to 2 tasks in parallel.
 //!
 //! Every state change emits `task:update`; task snapshots carry phase/progress/error/hint
 //! and can be cancelled (queued immediately, running at the next cancellation checkpoint).
@@ -35,6 +35,8 @@ pub const LOCAL_LANE_LIMIT: usize = 2;
 
 pub const TYPE_INSTALL: &str = "install";
 pub const TYPE_SKILL_UPDATE_SCAN: &str = "skill_update_scan";
+pub const TYPE_SKILL_UPDATE: &str = "skill_update";
+pub const TYPE_SKILL_ROLLBACK: &str = "skill_rollback";
 pub const TYPE_APP_UPDATE_DOWNLOAD: &str = "app_update_download";
 pub const TYPE_AGENT_SCAN: &str = "agent_scan";
 pub const TYPE_PROBE_SCAN: &str = "probe_scan";
@@ -46,6 +48,10 @@ pub const FAILURE_HINT: &str = "可打开仓库页面查看 README 的手动安�
 const CANCELLED_HINT: &str = "已清理未完成的临时文件，技能库未被修改。";
 const APP_DOWNLOAD_HINT: &str =
     "网络不可达或下载中断时会自动重试；仍失败时可在「设置 → 应用更新」稍后重新下载。";
+const SKILL_UPDATE_HINT: &str =
+    "更新失败时技能库保持原样（旧版本未被替换）；网络中断会自动重试，也可在「后台任务」中点击重试。";
+const SKILL_ROLLBACK_HINT: &str =
+    "回滚失败时当前版本保持不变；请确认备份目录存在且未被其它程序占用后重试。";
 
 static TASK_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -88,6 +94,10 @@ fn failure_hint(task_type: &str, error: &AppError) -> &'static str {
         "该名称的目录已存在。安装单个链接时可在「安装技能」对话框的「目录名称（可选）」里填写其它名称，或用 /tree/<分支>/<子目录> 链接只安装其中一个技能。"
     } else if task_type == TYPE_APP_UPDATE_DOWNLOAD {
         APP_DOWNLOAD_HINT
+    } else if task_type == TYPE_SKILL_UPDATE {
+        SKILL_UPDATE_HINT
+    } else if task_type == TYPE_SKILL_ROLLBACK {
+        SKILL_ROLLBACK_HINT
     } else {
         FAILURE_HINT
     }
@@ -97,9 +107,18 @@ fn failure_hint(task_type: &str, error: &AppError) -> &'static str {
 pub enum TaskPayload {
     Install(InstallInput),
     SkillUpdateScan,
+    SkillUpdate {
+        slug: String,
+    },
+    SkillRollback {
+        slug: String,
+        backup: Option<String>,
+    },
     AgentScan,
     ProbeScan,
-    AppUpdateDownload { asset_name: String },
+    AppUpdateDownload {
+        asset_name: String,
+    },
 }
 
 struct TaskEntry {
@@ -198,6 +217,24 @@ fn has_active(inner: &AppStateInner, task_type: &str) -> bool {
     })
 }
 
+fn find_active_task(
+    inner: &AppStateInner,
+    task_type: &str,
+    source: &str,
+) -> Option<BackgroundTask> {
+    inner
+        .tasks
+        .entries
+        .lock()
+        .iter()
+        .find(|entry| {
+            entry.task.task_type == task_type
+                && entry.task.source == source
+                && matches!(entry.task.status.as_str(), "queued" | "running")
+        })
+        .map(|entry| entry.task.clone())
+}
+
 // ---------------------------------------------------------------------------
 // Public enqueue / query / control API
 // ---------------------------------------------------------------------------
@@ -252,6 +289,122 @@ pub fn start_skill_update_scan(inner: &Arc<AppStateInner>) -> AppResult<Option<B
         },
         TaskPayload::SkillUpdateScan,
     )))
+}
+
+/// Enqueues a single-skill update on the network lane (V1.3.3 §18.1). Reuses the active task
+/// when the same slug is already queued/running.
+pub fn start_skill_update(inner: &Arc<AppStateInner>, slug: &str) -> AppResult<BackgroundTask> {
+    let slug = slug.trim().to_string();
+    {
+        let core = inner.core.lock();
+        if core.workspace.is_none() {
+            return Err(AppError::workspace("尚未配置技能库 workspace"));
+        }
+        let source = crate::db::get_pack_source(&core.db, &slug)?
+            .ok_or_else(|| AppError::not_found(format!("未找到技能：{slug}")))?;
+        if source.owner.trim().is_empty() || source.repo_slug.trim().is_empty() {
+            return Err(AppError::invalid("该技能没有登记官方来源仓库，无法更新"));
+        }
+    }
+    if let Some(existing) = find_active_task(inner, TYPE_SKILL_UPDATE, &slug) {
+        return Ok(existing);
+    }
+    Ok(enqueue(
+        inner,
+        NewTask {
+            task_type: TYPE_SKILL_UPDATE,
+            lane: LANE_NETWORK,
+            title: "更新技能".to_string(),
+            source: slug.clone(),
+            kind: "skill_update".to_string(),
+            max_retries: 2,
+        },
+        TaskPayload::SkillUpdate { slug },
+    ))
+}
+
+/// Enqueues one `skill_update` task per updatable skill (V1.3.3 §18.2). Active tasks for the
+/// same slug are reused and returned alongside the newly created ones.
+pub fn start_skill_updates(inner: &Arc<AppStateInner>) -> AppResult<Vec<BackgroundTask>> {
+    let slugs = {
+        let core = inner.core.lock();
+        if core.workspace.is_none() {
+            return Err(AppError::workspace("尚未配置技能库 workspace"));
+        }
+        crate::db::list_updatable_slugs(&core.db)?
+    };
+    if slugs.is_empty() {
+        return Err(AppError::invalid("当前没有可更新的技能，请先扫描技能更新"));
+    }
+    let mut tasks = Vec::new();
+    for slug in slugs {
+        if let Some(existing) = find_active_task(inner, TYPE_SKILL_UPDATE, &slug) {
+            tasks.push(existing);
+            continue;
+        }
+        let has_source = {
+            let core = inner.core.lock();
+            crate::db::get_pack_source(&core.db, &slug)?
+                .map(|source| {
+                    !source.owner.trim().is_empty() && !source.repo_slug.trim().is_empty()
+                })
+                .unwrap_or(false)
+        };
+        if !has_source {
+            continue;
+        }
+        tasks.push(enqueue(
+            inner,
+            NewTask {
+                task_type: TYPE_SKILL_UPDATE,
+                lane: LANE_NETWORK,
+                title: "更新技能".to_string(),
+                source: slug.clone(),
+                kind: "skill_update".to_string(),
+                max_retries: 2,
+            },
+            TaskPayload::SkillUpdate { slug },
+        ));
+    }
+    if tasks.is_empty() {
+        return Err(AppError::invalid("当前没有可更新的技能，请先扫描技能更新"));
+    }
+    Ok(tasks)
+}
+
+/// Enqueues a rollback of `slug` to `backup` (or the newest backup) on the local lane
+/// (V1.3.3 §18.3). Validates that the backup exists before queueing.
+pub fn start_skill_rollback(
+    inner: &Arc<AppStateInner>,
+    slug: &str,
+    backup: Option<&str>,
+) -> AppResult<BackgroundTask> {
+    let slug = slug.trim().to_string();
+    let resolved = {
+        let core = inner.core.lock();
+        let Some(workspace) = core.workspace.as_ref() else {
+            return Err(AppError::workspace("尚未配置技能库 workspace"));
+        };
+        crate::updates::resolve_skill_backup(workspace, &slug, backup)?.1
+    };
+    if let Some(existing) = find_active_task(inner, TYPE_SKILL_ROLLBACK, &slug) {
+        return Ok(existing);
+    }
+    Ok(enqueue(
+        inner,
+        NewTask {
+            task_type: TYPE_SKILL_ROLLBACK,
+            lane: LANE_LOCAL,
+            title: "回滚技能版本".to_string(),
+            source: slug.clone(),
+            kind: "skill_rollback".to_string(),
+            max_retries: 0,
+        },
+        TaskPayload::SkillRollback {
+            slug,
+            backup: Some(resolved.name),
+        },
+    ))
 }
 
 pub fn start_agent_scan(inner: &Arc<AppStateInner>) -> AppResult<BackgroundTask> {
@@ -620,6 +773,10 @@ fn execute_task(
     match payload {
         TaskPayload::Install(input) => run_install_task(inner, id, &input, &cancel),
         TaskPayload::SkillUpdateScan => run_skill_scan_task(inner, id, &cancel),
+        TaskPayload::SkillUpdate { slug } => run_skill_update_task(inner, id, &slug, &cancel),
+        TaskPayload::SkillRollback { slug, backup } => {
+            run_skill_rollback_task(inner, id, &slug, backup.as_deref(), &cancel)
+        }
         TaskPayload::AgentScan => run_agent_scan_task(inner, id),
         TaskPayload::ProbeScan => run_probe_scan_task(inner, id),
         TaskPayload::AppUpdateDownload { asset_name } => {
@@ -867,6 +1024,188 @@ fn run_skill_scan_task(inner: &Arc<AppStateInner>, id: &str, cancel: &Arc<Atomic
 fn record_skill_scan_time(inner: &AppStateInner) {
     let core = inner.core.lock();
     let _ = crate::db::set_last_skill_scan_at(&core.db, &now_string());
+}
+
+fn skill_update_phase_label(phase: &str) -> (&'static str, &'static str) {
+    match phase {
+        "check" => ("检查远端", "正在检查远端最新提交…"),
+        "download" => ("下载更新", "正在下载最新版本 ZIP…"),
+        "extract" => ("解压与检查", "正在解压并检查 SKILL.md…"),
+        _ => ("准备中", "正在准备更新…"),
+    }
+}
+
+fn mark_skill_task_succeeded(
+    inner: &AppStateInner,
+    id: &str,
+    result: &crate::models::SkillUpdateResult,
+) {
+    let data = serde_json::to_value(result).ok();
+    let message = result.message.clone();
+    update_task(inner, id, |task| {
+        task.status = "succeeded".to_string();
+        task.phase = "已完成".to_string();
+        task.progress = Some(1.0);
+        task.message = message;
+        task.error = None;
+        task.hint = String::new();
+        task.data = data;
+        task.finished_at = Some(now_string());
+    });
+}
+
+fn run_skill_update_task(
+    inner: &Arc<AppStateInner>,
+    id: &str,
+    slug: &str,
+    cancel: &Arc<AtomicBool>,
+) {
+    let Some(workspace) = ({ inner.core.lock().workspace.clone() }) else {
+        finish_failure(inner, id, AppError::workspace("尚未配置技能库 workspace"));
+        return;
+    };
+    let source = {
+        let core = inner.core.lock();
+        match crate::db::get_pack_source(&core.db, slug) {
+            Ok(Some(source)) => source,
+            Ok(None) => {
+                drop(core);
+                finish_failure(
+                    inner,
+                    id,
+                    AppError::not_found(format!("未找到技能：{slug}")),
+                );
+                return;
+            }
+            Err(error) => {
+                drop(core);
+                finish_failure(inner, id, error);
+                return;
+            }
+        }
+    };
+    let started = Instant::now();
+    let last_emit_ms = AtomicU64::new(0);
+    let on_phase = |phase: &str| {
+        let (label, message) = skill_update_phase_label(phase);
+        update_task(inner, id, |task| {
+            if task.status == "running" {
+                task.phase = label.to_string();
+                task.message = format!("{slug}：{message}");
+                if phase != "download" {
+                    task.progress = None;
+                }
+            }
+        });
+    };
+    let on_download = |done: u64, total: Option<u64>| -> bool {
+        let elapsed = started.elapsed().as_millis() as u64;
+        let last = last_emit_ms.load(Ordering::Relaxed);
+        let finished = total.map(|size| done >= size).unwrap_or(false);
+        if !finished && last != 0 && elapsed.saturating_sub(last) < 150 {
+            return true;
+        }
+        last_emit_ms.store(elapsed.max(1), Ordering::Relaxed);
+        let progress = total
+            .filter(|size| *size > 0)
+            .map(|size| (done as f64 / size as f64).clamp(0.0, 1.0));
+        let message = match total {
+            Some(size) if size > 0 => format!(
+                "{slug}：正在下载最新版本 {} / {}",
+                format_bytes(done),
+                format_bytes(size)
+            ),
+            _ => format!("{slug}：正在下载最新版本，已接收 {}", format_bytes(done)),
+        };
+        update_task(inner, id, |task| {
+            if task.status == "running" {
+                task.phase = "下载更新".to_string();
+                task.progress = progress;
+                task.message = message;
+            }
+        });
+        true
+    };
+    let is_cancelled = || cancel.load(Ordering::SeqCst);
+
+    let prepared = match crate::updates::prepare_skill_update_with(
+        &workspace,
+        &source,
+        &on_phase,
+        &on_download,
+        &is_cancelled,
+    ) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            if error.code == codes::CANCELLED || cancel.load(Ordering::SeqCst) {
+                mark_cancelled(inner, id);
+            } else {
+                finish_failure(inner, id, error);
+            }
+            return;
+        }
+    };
+    if cancel.load(Ordering::SeqCst) {
+        prepared.cleanup();
+        mark_cancelled(inner, id);
+        return;
+    }
+    update_task(inner, id, |task| {
+        if task.status == "running" {
+            task.phase = "备份并替换".to_string();
+            task.progress = None;
+            task.message = format!("{slug}：正在备份旧版本并替换为最新内容…");
+        }
+    });
+    let result = {
+        let mut core = inner.core.lock();
+        let CoreState { db, agents, .. } = &mut *core;
+        crate::updates::apply_skill_update(db, &workspace, agents, slug, &prepared)
+    };
+    match result {
+        Ok(result) => mark_skill_task_succeeded(inner, id, &result),
+        Err(error) => {
+            prepared.cleanup();
+            finish_failure(inner, id, error);
+        }
+    }
+}
+
+fn run_skill_rollback_task(
+    inner: &Arc<AppStateInner>,
+    id: &str,
+    slug: &str,
+    backup: Option<&str>,
+    cancel: &Arc<AtomicBool>,
+) {
+    let Some(workspace) = ({ inner.core.lock().workspace.clone() }) else {
+        finish_failure(inner, id, AppError::workspace("尚未配置技能库 workspace"));
+        return;
+    };
+    update_task(inner, id, |task| {
+        task.phase = "准备回滚".to_string();
+        task.message = format!("正在准备回滚 {slug}…");
+    });
+    if cancel.load(Ordering::SeqCst) {
+        mark_cancelled(inner, id);
+        return;
+    }
+    update_task(inner, id, |task| {
+        if task.status == "running" {
+            task.phase = "替换并扫描".to_string();
+            task.progress = None;
+            task.message = format!("{slug}：正在用备份替换当前版本并重新索引…");
+        }
+    });
+    let result = {
+        let mut core = inner.core.lock();
+        let CoreState { db, agents, .. } = &mut *core;
+        crate::updates::apply_skill_rollback(db, &workspace, agents, slug, backup)
+    };
+    match result {
+        Ok(result) => mark_skill_task_succeeded(inner, id, &result),
+        Err(error) => finish_failure(inner, id, error),
+    }
 }
 
 fn run_agent_scan_task(inner: &Arc<AppStateInner>, id: &str) {
@@ -1249,5 +1588,245 @@ mod tests {
         let done = wait_terminal(&inner, &scan.id, 5000);
         assert_eq!(done.status, "succeeded");
         assert!(done.data.expect("agent scan data")["candidates"].is_array());
+    }
+
+    fn write_versioned_skill(dir: &Path, name: &str, version: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!(
+                "---\nname: {name}\ndescription: test skill\nversion: {version}\nlicense: MIT\n---\n\n# {name} {version}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn scan_fixture(inner: &AppStateInner) {
+        let mut core = inner.core.lock();
+        let workspace = core.workspace.clone().unwrap();
+        let outcome = crate::scanner::scan_packs(
+            &workspace.packs_dir,
+            &std::collections::HashMap::new(),
+            true,
+            |_| {},
+        )
+        .unwrap();
+        crate::db::apply_scan(&mut core.db, &outcome, true).unwrap();
+    }
+
+    fn pack_update_info(slug: &str, status: &str) -> crate::models::SkillUpdateInfo {
+        crate::models::SkillUpdateInfo {
+            slug: slug.into(),
+            status: status.into(),
+            local_version: String::new(),
+            remote_sha: "abcdef1234567890abcdef1234567890abcdef12".into(),
+            remote_ref: "main".into(),
+            checked_at: now_string(),
+            message: String::new(),
+            official_url: "https://github.com/owner/repo".into(),
+        }
+    }
+
+    #[test]
+    fn skill_rollback_task_restores_backup_and_keeps_safety_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let inner = fixture(&root, vec![]);
+        let packs = {
+            inner
+                .core
+                .lock()
+                .workspace
+                .as_ref()
+                .unwrap()
+                .packs_dir
+                .clone()
+        };
+        write_versioned_skill(&packs.join("demo"), "demo", "3.0.0");
+        scan_fixture(&inner);
+        {
+            let core = inner.core.lock();
+            assert_eq!(
+                crate::db::get_pack_version(&core.db, "demo").unwrap(),
+                "3.0.0"
+            );
+            crate::db::save_pack_update(&core.db, &pack_update_info("demo", "up_to_date")).unwrap();
+        }
+        let backups = root.join("_archive").join("pack-backups");
+        // Legacy backup (no sidecar): version falls back to the root SKILL.md.
+        write_versioned_skill(&backups.join("demo-20260101-120000"), "demo", "2.0.0");
+        // Newer backup with a sidecar recording the exact packs.version.
+        write_versioned_skill(&backups.join("demo-20260102-120000"), "demo", "1.5.0");
+        std::fs::write(
+            backups.join("demo-20260102-120000.json"),
+            r#"{"slug":"demo","version":"main@1111111","reason":"update","createdAt":"2026-01-02 12:00:00"}"#,
+        )
+        .unwrap();
+
+        let listed = crate::updates::list_skill_backups(
+            &{ inner.core.lock().workspace.clone().unwrap() },
+            "demo",
+        )
+        .unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].name, "demo-20260102-120000");
+
+        // Latest backup restored: the sidecar version wins.
+        let task = start_skill_rollback(&inner, "demo", None).unwrap();
+        assert_eq!(task.task_type, TYPE_SKILL_ROLLBACK);
+        assert_eq!(task.lane, LANE_LOCAL);
+        let done = wait_terminal(&inner, &task.id, 5000);
+        assert_eq!(done.status, "succeeded");
+        let data = done.data.expect("rollback data");
+        assert!(data["backupPath"]
+            .as_str()
+            .unwrap()
+            .contains("pack-backups"));
+        assert!(std::fs::read_to_string(packs.join("demo").join("SKILL.md"))
+            .unwrap()
+            .contains("1.5.0"));
+        {
+            let core = inner.core.lock();
+            assert_eq!(
+                crate::db::get_pack_version(&core.db, "demo").unwrap(),
+                "main@1111111"
+            );
+            let info = crate::db::get_pack_update(&core.db, "demo")
+                .unwrap()
+                .unwrap();
+            assert_eq!(info.status, "update_available");
+            assert!(info.message.contains("已回滚"));
+        }
+        let listed = crate::updates::list_skill_backups(
+            &{ inner.core.lock().workspace.clone().unwrap() },
+            "demo",
+        )
+        .unwrap();
+        // Safety backup of the replaced 3.0.0 version + the older legacy backup remain.
+        assert_eq!(listed.len(), 2);
+        let safety = listed
+            .iter()
+            .find(|item| item.reason == "rollback")
+            .unwrap();
+        assert_eq!(safety.version, "3.0.0");
+        assert!(listed
+            .iter()
+            .any(|item| item.name == "demo-20260101-120000"));
+
+        // Explicit legacy backup: no sidecar → falls back to the restored root SKILL.md version.
+        let legacy = start_skill_rollback(&inner, "demo", Some("demo-20260101-120000")).unwrap();
+        let done = wait_terminal(&inner, &legacy.id, 5000);
+        assert_eq!(done.status, "succeeded");
+        {
+            let core = inner.core.lock();
+            assert_eq!(
+                crate::db::get_pack_version(&core.db, "demo").unwrap(),
+                "2.0.0"
+            );
+        }
+        assert!(std::fs::read_to_string(packs.join("demo").join("SKILL.md"))
+            .unwrap()
+            .contains("2.0.0"));
+    }
+
+    #[test]
+    fn skill_update_tasks_validate_dedupe_and_batch_enqueue() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let inner = fixture(&root, vec![]);
+        let packs = {
+            inner
+                .core
+                .lock()
+                .workspace
+                .as_ref()
+                .unwrap()
+                .packs_dir
+                .clone()
+        };
+        write_versioned_skill(&packs.join("local-only"), "local-only", "1.0.0");
+        write_versioned_skill(&packs.join("github-skill"), "github-skill", "1.0.0");
+        scan_fixture(&inner);
+        {
+            let core = inner.core.lock();
+            core.db
+                .execute(
+                    "UPDATE packs SET owner='owner', repo_slug='repo', repo='owner/repo', url='https://github.com/owner/repo' WHERE slug='github-skill'",
+                    [],
+                )
+                .unwrap();
+            assert!(crate::db::list_updatable_slugs(&core.db)
+                .unwrap()
+                .is_empty());
+            crate::db::save_pack_update(
+                &core.db,
+                &pack_update_info("github-skill", "update_available"),
+            )
+            .unwrap();
+            assert_eq!(
+                crate::db::list_updatable_slugs(&core.db).unwrap(),
+                vec!["github-skill".to_string()]
+            );
+        }
+        assert_eq!(
+            start_skill_update(&inner, "missing").unwrap_err().code,
+            codes::NOT_FOUND
+        );
+        assert_eq!(
+            start_skill_update(&inner, "local-only").unwrap_err().code,
+            codes::INVALID_ARGUMENT
+        );
+
+        // Occupy the network lane with a running skill_update task for `github-skill`.
+        inner.tasks.entries.lock().push(TaskEntry {
+            task: BackgroundTask {
+                id: "busy".into(),
+                task_type: TYPE_SKILL_UPDATE.into(),
+                lane: LANE_NETWORK.into(),
+                title: "更新技能".into(),
+                source: "github-skill".into(),
+                kind: "skill_update".into(),
+                status: "running".into(),
+                phase: "下载更新".into(),
+                progress: Some(0.2),
+                message: "busy".into(),
+                error: None,
+                result: None,
+                data: None,
+                hint: String::new(),
+                retry_count: 0,
+                max_retries: 2,
+                created_at: now_string(),
+                started_at: Some(now_string()),
+                finished_at: None,
+            },
+            payload: TaskPayload::SkillUpdate {
+                slug: "github-skill".into(),
+            },
+            cancel: Arc::new(AtomicBool::new(false)),
+            ready_at: Instant::now(),
+        });
+        assert_eq!(
+            start_skill_update(&inner, "github-skill").unwrap().id,
+            "busy"
+        );
+        let all = start_skill_updates(&inner).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].id, "busy");
+        assert_eq!(
+            start_skill_rollback(&inner, "local-only", None)
+                .unwrap_err()
+                .code,
+            codes::NOT_FOUND
+        );
+        inner.tasks.entries.lock().clear();
+        {
+            let core = inner.core.lock();
+            core.db.execute("DELETE FROM pack_updates", []).unwrap();
+        }
+        assert_eq!(
+            start_skill_updates(&inner).unwrap_err().code,
+            codes::INVALID_ARGUMENT
+        );
     }
 }

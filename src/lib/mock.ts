@@ -34,6 +34,7 @@ import type {
   RiskLevel,
   ScriptItem,
   Severity,
+  SkillBackup,
   SkillDocInput,
   SkillDocument,
   SkillListResponse,
@@ -691,6 +692,7 @@ function buildMockState() {
     } as Record<string, SkillUpdateInfo>,
     appUpdate: null as AppUpdateInfo | null,
     tasks: [] as BackgroundTask[],
+    skillBackups: {} as Record<string, SkillBackup[]>,
     agentCandidates: [] as AgentCandidate[],
     categories: [...CATEGORIES],
     agents: AGENTS.map((a) => ({ ...a })),
@@ -704,11 +706,17 @@ const MOCK_CONFLICT_HINT =
 const MOCK_APP_DOWNLOAD_HINT =
   "网络不可达或下载中断时会自动重试；仍失败时可在「设置 → 应用更新」稍后重新下载。";
 const MOCK_CANCELLED_HINT = "已清理未完成的临时文件，技能库未被修改。";
+const MOCK_SKILL_UPDATE_HINT =
+  "更新失败时技能库保持原样（旧版本未被替换）；网络中断会自动重试，也可在「后台任务」中点击重试。";
+const MOCK_SKILL_ROLLBACK_HINT =
+  "回滚失败时当前版本保持不变；请确认备份目录存在且未被其它程序占用后重试。";
 
 type TaskListener = (task: BackgroundTask) => void;
 const taskListeners = new Set<TaskListener>();
 const mockInstallInputs = new Map<string, InstallInput>();
+const mockRollbackBackups = new Map<string, string>();
 let mockTaskSeq = 0;
+let mockBackupSeq = 0;
 let mockTaskWorkerTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function mockSubscribeTaskEvents(listener: TaskListener): () => void {
@@ -767,6 +775,91 @@ function mockCategoryCounts(s: ReturnType<typeof buildMockState>): CategoryCount
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([name, count]) => ({ name, count }));
   return [...out, ...extras];
+}
+
+function mockBackupTime(seq: number): { stamp: string; createdAt: string } {
+  const total = 10 * 3600 + seq;
+  const hh = String(Math.floor(total / 3600) % 24).padStart(2, "0");
+  const mm = String(Math.floor((total % 3600) / 60)).padStart(2, "0");
+  const ss = String(total % 60).padStart(2, "0");
+  return { stamp: `20261220-${hh}${mm}${ss}`, createdAt: `2026-12-20 ${hh}:${mm}:${ss}` };
+}
+
+function nextMockBackup(
+  s: ReturnType<typeof buildMockState>,
+  slug: string,
+  version: string,
+  reason: string,
+): SkillBackup {
+  mockBackupSeq += 1;
+  const { stamp, createdAt } = mockBackupTime(mockBackupSeq);
+  const name = `${slug}-${stamp}`;
+  const backup: SkillBackup = {
+    name,
+    slug,
+    path: `${s.workspace}\\_archive\\pack-backups\\${name}`,
+    createdAt,
+    version,
+    reason,
+  };
+  s.skillBackups[slug] = [backup, ...(s.skillBackups[slug] ?? [])];
+  return backup;
+}
+
+function applyMockSkillUpdate(slug: string): SkillUpdateResult {
+  const s = getState();
+  const p = s.packs.find((x) => x.slug === slug);
+  if (!p) throw makeError("NOT_FOUND", `未找到技能：${slug}`);
+  const existing = s.packUpdates[p.slug];
+  if (!existing || existing.status !== "update_available") {
+    throw makeError("INVALID_ARGUMENT", "当前没有可用更新，请先检查更新");
+  }
+  const backup = nextMockBackup(s, p.slug, p.version, "update");
+  p.version = `${existing.remoteRef || "main"}@${existing.remoteSha.slice(0, 7)}`;
+  s.packUpdates[p.slug] = {
+    slug: p.slug,
+    status: "up_to_date",
+    localVersion: p.version,
+    remoteSha: existing.remoteSha,
+    remoteRef: existing.remoteRef,
+    checkedAt: nowString(),
+    message: `已更新，旧版本备份在 ${backup.path}`,
+    officialUrl: p.url,
+  };
+  return {
+    slug: p.slug,
+    backupPath: backup.path,
+    subSkills: p.skillCount,
+    message: `已更新 ${p.slug}，旧版本已备份`,
+  };
+}
+
+function applyMockSkillRollback(slug: string, backupName: string | null): SkillUpdateResult {
+  const s = getState();
+  const p = s.packs.find((x) => x.slug === slug);
+  if (!p) throw makeError("NOT_FOUND", `未找到技能：${slug}`);
+  const list = s.skillBackups[slug] ?? [];
+  const chosen = backupName ? list.find((item) => item.name === backupName) : list[0];
+  if (!chosen) throw makeError("NOT_FOUND", `技能 ${slug} 还没有可回滚的历史备份`);
+  const safety = nextMockBackup(s, slug, p.version, "rollback");
+  s.skillBackups[slug] = (s.skillBackups[slug] ?? []).filter((item) => item.name !== chosen.name);
+  p.version = chosen.version || p.version;
+  const existing = s.packUpdates[slug];
+  if (existing && existing.remoteSha) {
+    s.packUpdates[slug] = {
+      ...existing,
+      status: "update_available",
+      localVersion: p.version,
+      checkedAt: nowString(),
+      message: `已回滚到备份 ${chosen.name}（${chosen.createdAt}）；可再次更新到最新提交`,
+    };
+  }
+  return {
+    slug,
+    backupPath: safety.path,
+    subSkills: p.skillCount,
+    message: `已回滚 ${slug} 到 ${chosen.createdAt} 的备份；回滚前版本已备份到 ${safety.path}`,
+  };
 }
 
 async function runMockTaskQueue(): Promise<void> {
@@ -880,6 +973,81 @@ async function runMockTaskQueue(): Promise<void> {
       task.phase = "已完成";
       task.progress = 1;
       task.message = `扫描完成：${probes.length} 个智能体目录 · ${skillTotal} 个技能`;
+      task.finishedAt = nowString();
+      emitMockTask(task);
+      continue;
+    }
+
+    if (task.taskType === "skill_update") {
+      const slug = task.source;
+      task.phase = "检查远端";
+      task.message = `${slug}：正在检查远端最新提交…`;
+      emitMockTask(task);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (task.status !== "running") continue;
+      task.phase = "下载更新";
+      task.progress = 0.5;
+      task.message = `${slug}：正在下载最新版本 ZIP…`;
+      emitMockTask(task);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (task.status !== "running") continue;
+      task.progress = 1;
+      task.phase = "备份并替换";
+      task.message = `${slug}：正在备份旧版本并替换为最新内容…`;
+      emitMockTask(task);
+      try {
+        const result = applyMockSkillUpdate(slug);
+        task.status = "succeeded";
+        task.phase = "已完成";
+        task.progress = 1;
+        task.message = result.message;
+        task.data = { ...result };
+      } catch (error) {
+        const appError =
+          error && typeof error === "object" && "message" in error
+            ? (error as AppError)
+            : makeError("INTERNAL", String(error));
+        task.status = "failed";
+        task.phase = "失败";
+        task.progress = null;
+        task.message = appError.message;
+        task.error = appError;
+        task.hint = MOCK_SKILL_UPDATE_HINT;
+      }
+      task.finishedAt = nowString();
+      emitMockTask(task);
+      continue;
+    }
+
+    if (task.taskType === "skill_rollback") {
+      const slug = task.source;
+      task.phase = "准备回滚";
+      task.message = `正在准备回滚 ${slug}…`;
+      emitMockTask(task);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (task.status !== "running") continue;
+      task.phase = "替换并扫描";
+      task.message = `${slug}：正在用备份替换当前版本并重新索引…`;
+      emitMockTask(task);
+      try {
+        const result = applyMockSkillRollback(slug, mockRollbackBackups.get(task.id) ?? null);
+        task.status = "succeeded";
+        task.phase = "已完成";
+        task.progress = 1;
+        task.message = result.message;
+        task.data = { ...result };
+      } catch (error) {
+        const appError =
+          error && typeof error === "object" && "message" in error
+            ? (error as AppError)
+            : makeError("INTERNAL", String(error));
+        task.status = "failed";
+        task.phase = "失败";
+        task.progress = null;
+        task.message = appError.message;
+        task.error = appError;
+        task.hint = MOCK_SKILL_ROLLBACK_HINT;
+      }
       task.finishedAt = nowString();
       emitMockTask(task);
       continue;
@@ -1257,7 +1425,7 @@ function checkAppUpdateMock(): AppUpdateInfo {
   if (!repo) {
     info = {
       status: "not_configured",
-      currentVersion: "1.3.2",
+      currentVersion: "1.3.3",
       latestVersion: "",
       releaseUrl: "",
       notes: "",
@@ -1270,7 +1438,7 @@ function checkAppUpdateMock(): AppUpdateInfo {
   } else if (repo === "error/network") {
     info = {
       status: "error",
-      currentVersion: "1.3.2",
+      currentVersion: "1.3.3",
       latestVersion: "",
       releaseUrl: "",
       notes: "",
@@ -1281,42 +1449,42 @@ function checkAppUpdateMock(): AppUpdateInfo {
       downloadedPath: null,
     };
   } else if (repo === "demo/update" || repo === "demo/updates") {
-    const tag = "v1.3.3";
+    const tag = "v1.3.4";
     const notes = "## 更新内容\n- 示例：改进挂载与更新体验\n- 示例：修复若干问题";
     info = {
       status: "update_available",
-      currentVersion: "1.3.2",
-      latestVersion: "1.3.3",
+      currentVersion: "1.3.3",
+      latestVersion: "1.3.4",
       releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
       notes,
       publishedAt: "2026-12-20T08:00:00Z",
       assets: [
         {
-          name: "SkillManager_1.3.3_x64-setup.exe",
-          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.3_x64-setup.exe`,
+          name: "SkillManager_1.3.4_x64-setup.exe",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.4_x64-setup.exe`,
           size: 5242880,
         },
         {
-          name: "SkillManager_1.3.3_x64-portable.zip",
-          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.3_x64-portable.zip`,
+          name: "SkillManager_1.3.4_x64-portable.zip",
+          url: `https://github.com/${repo}/releases/download/${tag}/SkillManager_1.3.4_x64-portable.zip`,
           size: 4194304,
         },
       ],
       checkedAt,
-      message: "发现新版本 v1.3.3（当前 v1.3.2）",
+      message: "发现新版本 v1.3.4（当前 v1.3.3）",
       downloadedPath: null,
     };
   } else {
     info = {
       status: "up_to_date",
-      currentVersion: "1.3.2",
-      latestVersion: "1.3.2",
+      currentVersion: "1.3.3",
+      latestVersion: "1.3.3",
       releaseUrl: `https://github.com/${repo}/releases/latest`,
       notes: "",
       publishedAt: "",
       assets: [],
       checkedAt,
-      message: "已是最新版本 v1.3.2",
+      message: "已是最新版本 v1.3.3",
       downloadedPath: null,
     };
   }
@@ -1331,7 +1499,7 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
     case "bootstrap": {
       const selected = s.prefs.selectedAgents;
       const boot: Bootstrap = {
-        version: "1.3.2",
+        version: "1.3.3",
         workspace: {
           configured: true,
           root: s.workspace,
@@ -1398,10 +1566,13 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
       const all = filterPacks({ ...input, filter: "all" });
       const enabled = filterPacks({ ...input, filter: "enabled" });
       const risk = filterPacks({ ...input, filter: "risk" });
+      const updates = filterPacks({ ...input, filter: "all", category: null }).filter(
+        (p) => s.packUpdates[p.slug]?.status === "update_available",
+      ).length;
       const response: PackListResponse = {
         items,
         total: items.length,
-        counts: { all: all.length, enabled: enabled.length, risk: risk.length },
+        counts: { all: all.length, enabled: enabled.length, risk: risk.length, updates },
         categories: mockCategoryCounts(s),
       };
       return response as T;
@@ -2156,33 +2327,101 @@ export async function mockInvoke<T>(command: string, args?: Record<string, unkno
       s.packUpdates[p.slug] = info;
       return info as T;
     }
-    case "update_skill": {
-      const input = (args?.input ?? {}) as { slug: string };
-      const p = s.packs.find((x) => x.slug === input.slug);
-      if (!p) throw makeError("NOT_FOUND", `未找到技能：${input.slug}`);
-      const existing = s.packUpdates[p.slug];
-      if (!existing || existing.status !== "update_available") {
-        throw makeError("INVALID_ARGUMENT", "当前没有可用更新，请先检查更新");
+    case "start_skill_update": {
+      const input = (args?.input ?? {}) as { slug?: string };
+      const slug = (input.slug ?? "").trim();
+      const p = s.packs.find((x) => x.slug === slug);
+      if (!p) throw makeError("NOT_FOUND", `未找到技能：${slug}`);
+      if (!isOfficialRepo(p.repo)) {
+        throw makeError("INVALID_ARGUMENT", "该技能没有登记官方来源仓库，无法更新");
       }
-      const backupPath = `${s.workspace}\\_archive\\pack-backups\\${p.slug}-20261220-100000`;
-      p.version = `${existing.remoteRef || "main"}@${existing.remoteSha.slice(0, 7)}`;
-      s.packUpdates[p.slug] = {
-        slug: p.slug,
-        status: "up_to_date",
-        localVersion: p.version,
-        remoteSha: existing.remoteSha,
-        remoteRef: existing.remoteRef,
-        checkedAt: nowString(),
-        message: `已更新，旧版本备份在 ${backupPath}`,
-        officialUrl: p.url,
-      };
-      const result: SkillUpdateResult = {
-        slug: p.slug,
-        backupPath,
-        subSkills: p.skillCount,
-        message: `已更新 ${p.slug}，旧版本已备份`,
-      };
-      return result as T;
+      const existing = s.tasks.find(
+        (item) =>
+          item.taskType === "skill_update" &&
+          item.source === slug &&
+          (item.status === "queued" || item.status === "running"),
+      );
+      if (existing) return { ...existing } as T;
+      const task = mockNewTask({
+        taskType: "skill_update",
+        lane: "network",
+        title: "更新技能",
+        source: slug,
+        kind: "skill_update",
+        maxRetries: 2,
+      });
+      s.tasks.push(task);
+      emitMockTask(task);
+      scheduleMockTaskWorker();
+      return { ...task } as T;
+    }
+    case "start_skill_updates": {
+      const slugs = s.packs
+        .filter((p) => s.packUpdates[p.slug]?.status === "update_available")
+        .map((p) => p.slug);
+      if (slugs.length === 0) {
+        throw makeError("INVALID_ARGUMENT", "当前没有可更新的技能，请先扫描技能更新");
+      }
+      const tasks: BackgroundTask[] = [];
+      for (const slug of slugs) {
+        const existing = s.tasks.find(
+          (item) =>
+            item.taskType === "skill_update" &&
+            item.source === slug &&
+            (item.status === "queued" || item.status === "running"),
+        );
+        if (existing) {
+          tasks.push({ ...existing });
+          continue;
+        }
+        const task = mockNewTask({
+          taskType: "skill_update",
+          lane: "network",
+          title: "更新技能",
+          source: slug,
+          kind: "skill_update",
+          maxRetries: 2,
+        });
+        s.tasks.push(task);
+        tasks.push({ ...task });
+        emitMockTask(task);
+      }
+      scheduleMockTaskWorker();
+      return tasks as T;
+    }
+    case "start_skill_rollback": {
+      const input = (args?.input ?? {}) as { slug?: string; backup?: string | null };
+      const slug = (input.slug ?? "").trim();
+      const p = s.packs.find((x) => x.slug === slug);
+      if (!p) throw makeError("NOT_FOUND", `未找到技能：${slug}`);
+      const list = s.skillBackups[slug] ?? [];
+      const chosen = input.backup ? list.find((item) => item.name === input.backup) : list[0];
+      if (!chosen) throw makeError("NOT_FOUND", `技能 ${slug} 还没有可回滚的历史备份`);
+      const existing = s.tasks.find(
+        (item) =>
+          item.taskType === "skill_rollback" &&
+          item.source === slug &&
+          (item.status === "queued" || item.status === "running"),
+      );
+      if (existing) return { ...existing } as T;
+      const task = mockNewTask({
+        taskType: "skill_rollback",
+        lane: "local",
+        title: "回滚技能版本",
+        source: slug,
+        kind: "skill_rollback",
+        maxRetries: 0,
+      });
+      s.tasks.push(task);
+      mockRollbackBackups.set(task.id, chosen.name);
+      emitMockTask(task);
+      scheduleMockTaskWorker();
+      return { ...task } as T;
+    }
+    case "list_skill_backups": {
+      const input = (args?.input ?? {}) as { slug?: string };
+      const slug = (input.slug ?? "").trim();
+      return (s.skillBackups[slug] ?? []).map((item) => ({ ...item })) as T;
     }
     case "scan_skill_updates": {
       const official = s.packs.filter((p) => isOfficialRepo(p.repo));

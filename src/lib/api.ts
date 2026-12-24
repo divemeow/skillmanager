@@ -30,6 +30,7 @@ import type {
   ScanProgressEvent,
   ScanStarted,
   ScanStartedEvent,
+  SkillBackup,
   SkillDocInput,
   SkillDocument,
   SkillListResponse,
@@ -38,7 +39,6 @@ import type {
   SkillUpdateCompleteEvent,
   SkillUpdateInfo,
   SkillUpdateProgressEvent,
-  SkillUpdateResult,
   SourceProbeInput,
   SourceProbeResult,
   StartupMetrics,
@@ -220,7 +220,19 @@ export const api = {
     }),
 
   updateSkill: (slug: string) =>
-    call<SkillUpdateResult>("update_skill", {
+    call<BackgroundTask>("start_skill_update", {
+      input: { slug } satisfies { slug: string },
+    }),
+
+  startSkillUpdates: () => call<BackgroundTask[]>("start_skill_updates"),
+
+  startSkillRollback: (slug: string, backup?: string | null) =>
+    call<BackgroundTask>("start_skill_rollback", {
+      input: { slug, backup: backup ?? null } satisfies { slug: string; backup: string | null },
+    }),
+
+  listSkillBackups: (slug: string) =>
+    call<SkillBackup[]>("list_skill_backups", {
       input: { slug } satisfies { slug: string },
     }),
 

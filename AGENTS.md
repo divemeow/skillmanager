@@ -4,9 +4,9 @@
 
 ## 项目概览
 
-**SkillManager V1.3.2** 是一个 Windows 桌面应用：用一个原生窗口管理本地 AI Agent 技能（`vault/_packs/<slug>/…/SKILL.md`）。顶层目录按 `SKILL.md` 数量分「技能」（1 个）与「技能包」（≥2 个，合集），其内部任意层级的 `SKILL.md` 是「子技能」（数据库/命令内部仍沿用 `packs` 等历史命名）。类型自动判定（`scanner.rs::auto_kind`）、可手动修正（`kind_source=manual` 重扫不覆盖）。每个顶层技能在目标目录只创建一条目录联接，可同时挂载到顶栏多选的多个智能体目标；并提供只读探查、内置/重复跳过、依赖探测、分类与资料编辑、技能安装/更新、应用自更新与启发式安全审计。
+**SkillManager V1.3.3** 是一个 Windows 桌面应用：用一个原生窗口管理本地 AI Agent 技能（`vault/_packs/<slug>/…/SKILL.md`）。顶层目录按 `SKILL.md` 数量分「技能」（1 个）与「技能包」（≥2 个，合集），其内部任意层级的 `SKILL.md` 是「子技能」（数据库/命令内部仍沿用 `packs` 等历史命名）。类型自动判定（`scanner.rs::auto_kind`）、可手动修正（`kind_source=manual` 重扫不覆盖）。每个顶层技能在目标目录只创建一条目录联接，可同时挂载到顶栏多选的多个智能体目标；并提供只读探查、内置/重复跳过、依赖探测、分类与资料编辑、技能安装/更新、应用自更新与启发式安全审计。
 
-- **唯一真理源**：`SPEC.md`（条款编号如 §4.4、§6.2；V1.1.0–V1.3.2 增量规格见 §13–§17，冲突时以 §17 为准）。代码是生成物。
+- **唯一真理源**：`SPEC.md`（条款编号如 §4.4、§6.2；V1.1.0–V1.3.3 增量规格见 §13–§18，冲突时以 §18 为准）。代码是生成物。
 - **AI 辅助声明**：本项目代码由 AI 辅助生成（DeepSeek V4.1 Flash 1214 + Claude 客户端 / Claude Code），并经维护者审阅、测试与验证；详见 `README.md`。
 - **开源协议**：MIT OR Apache-2.0 双协议（`LICENSE-MIT`、`LICENSE-APACHE`），`package.json` / `Cargo.toml` 的 `license` 字段同步保持一致。
 - **历史诊断**：`DIAGNOSIS.md` 解释了为什么重写、为什么这样分层。
@@ -27,10 +27,10 @@ Rust 后端（src-tauri/src/）—— 唯一安全边界
   probe.rs        只读探查内置/插件/已有技能 + 重复检测（规范化 SHA-256）+ 只读文档读取
   runtime_deps.rs 本机运行环境依赖探测（PATH/_deps/Python importlib.metadata/浏览器/账号）
   install.rs      文件夹/多 ZIP/GitHub 安全导入（zip-slip 拒绝、staging、批量、原子 rename、进度/取消观察者、重复副本去重）
-  tasks.rs        统一后台任务队列（network 串行 / local 并行、重试退避、取消、task:update 事件）
+  tasks.rs        统一后台任务队列（network 串行 / local 并行、重试退避、取消、task:update 事件；skill_update / skill_rollback 任务）
   tray.rs / autostart.rs  系统托盘（关闭隐藏/单击显示/右键退出）与 HKCU Run 开机自启（--hidden）
   sources.rs      GitHub/官网来源链接解析与校验
-  updates.rs      技能更新（GitHub Atom + codeload zip + 备份替换）、应用自更新与 GitHub 仓库元数据探查
+  updates.rs      技能更新（GitHub Atom + codeload zip + 备份替换）、备份目录与回滚（pack-backups + 旁车元数据）、应用自更新与 GitHub 仓库元数据探查
   legacy.rs       首次空库只读导入 V0.1.8 JSON 元数据（也识别 _archive/legacy-v0.1.8/）
   state.rs / watcher.rs / commands.rs / lib.rs
         ▼

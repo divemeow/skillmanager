@@ -8,6 +8,7 @@ import {
   ExternalLink,
   FolderOpen,
   GitBranch,
+  History,
   Info,
   KeyRound,
   Layers,
@@ -18,12 +19,13 @@ import {
   Save,
   Sparkles,
   TerminalSquare,
+  Undo2,
   X,
 } from "lucide-react";
 
 import { api } from "@/lib/api";
 import { buildSummaryPrompt } from "@/lib/prompts";
-import type { ExternalDependency } from "@/lib/types";
+import type { ExternalDependency, SkillBackup } from "@/lib/types";
 import { cn, formatChars, formatNumber, packKindLabel } from "@/lib/utils";
 import { EMPTY_AGENT_IDS, pendingKey, useAppStore } from "@/store/useAppStore";
 
@@ -185,6 +187,27 @@ export function OverviewPanel() {
   const copyText = useAppStore((s) => s.copyText);
   const checkSkillUpdate = useAppStore((s) => s.checkSkillUpdate);
   const requestConfirm = useAppStore((s) => s.requestConfirm);
+  const skillBackups = useAppStore((s) => s.skillBackups);
+  const updateTask = useAppStore((s) => {
+    const slug = s.detail?.pack.slug;
+    if (!slug) return undefined;
+    return s.tasks.find(
+      (task) =>
+        task.taskType === "skill_update" &&
+        task.source === slug &&
+        (task.status === "queued" || task.status === "running"),
+    );
+  });
+  const rollbackTask = useAppStore((s) => {
+    const slug = s.detail?.pack.slug;
+    if (!slug) return undefined;
+    return s.tasks.find(
+      (task) =>
+        task.taskType === "skill_rollback" &&
+        task.source === slug &&
+        (task.status === "queued" || task.status === "running"),
+    );
+  });
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -208,8 +231,12 @@ export function OverviewPanel() {
     (pack.summarySource ? pack.summarySource : "尚未填写来源");
   const update = detail.update;
   const checkBusy = Boolean(pending[pendingKey("checkUpdate", pack.slug)]);
-  const updateBusy = Boolean(pending[pendingKey("updateSkill", pack.slug)]);
+  const updatePending = Boolean(pending[pendingKey("updateSkill", pack.slug)]);
+  const updateBusy = updatePending || Boolean(updateTask);
+  const rollbackBusy =
+    Boolean(pending[pendingKey("rollbackSkill", pack.slug)]) || Boolean(rollbackTask);
   const hasSource = Boolean(pack.owner && pack.repoSlug);
+  const visibleBackups = skillBackups.slice(0, 6);
 
   const saveSummary = async () => {
     if (tooLong || unchanged) return;
@@ -237,10 +264,21 @@ export function OverviewPanel() {
   const askUpdateSkill = () => {
     requestConfirm({
       title: `更新技能 ${pack.name}？`,
-      description: `将从官方来源下载最新内容，先把当前目录备份到 workspace/_archive/pack-backups/，再替换 vault/_packs/${pack.slug}。\n摘要、分类、适用标签与手动依赖会保留；其他技能与目标目录的挂载不受影响。`,
+      description: `将从官方来源下载最新内容，先把当前目录备份到 workspace/_archive/pack-backups/，再替换 vault/_packs/${pack.slug}。\n更新在后台网络通道执行，可查看进度、取消或重试；摘要、分类、适用标签与手动依赖会保留，其他技能与目标目录的挂载不受影响。`,
       confirmLabel: "下载并更新",
       onConfirm: async () => {
         await useAppStore.getState().updateSkill(pack.slug);
+      },
+    });
+  };
+
+  const askRollback = (backup: SkillBackup) => {
+    requestConfirm({
+      title: `将 ${pack.name} 回滚到 ${backup.createdAt} 的备份？`,
+      description: `当前版本会先备份到 workspace/_archive/pack-backups/（之后仍可再次更新回来），然后用 ${backup.name} 替换 vault/_packs/${pack.slug} 并重新扫描。\n摘要、分类与目标目录的挂载保持不变；回滚在后台本地通道执行。`,
+      confirmLabel: "回滚到此备份",
+      onConfirm: async () => {
+        await useAppStore.getState().rollbackSkill(pack.slug, backup.name);
       },
     });
   };
@@ -689,16 +727,44 @@ export function OverviewPanel() {
                 <RefreshCw className="size-3.5" aria-hidden="true" />
                 检查更新
               </Button>
-              {update?.status === "update_available" && (
-                <Button size="sm" loading={updateBusy} onClick={askUpdateSkill}>
+              {(update?.status === "update_available" || updateTask) && (
+                <Button
+                  size="sm"
+                  loading={updateBusy}
+                  disabled={Boolean(updateTask)}
+                  onClick={askUpdateSkill}
+                >
                   <ArrowUpCircle className="size-3.5" aria-hidden="true" />
-                  更新到最新
+                  {updateTask ? updateTask.phase || "更新中…" : "更新到最新"}
                 </Button>
               )}
             </div>
           </div>
           {hasSource ? (
             <div className="space-y-2 text-[12.5px]">
+              {updateTask && (
+                <div className="rounded-lg border border-primary/25 bg-accent/40 px-3 py-2 text-[12px] text-accent-foreground">
+                  <div className="flex items-center gap-2">
+                    <Spinner className="size-3.5 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate" title={updateTask.message}>
+                      {updateTask.message || "正在更新…"}
+                    </span>
+                    <span className="shrink-0 font-tabular text-[11px] opacity-80">
+                      {updateTask.phase}
+                    </span>
+                  </div>
+                  {typeof updateTask.progress === "number" && (
+                    <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+                      <div
+                        className="h-full rounded-full bg-primary transition-all"
+                        style={{
+                          width: `${Math.round(Math.max(0, Math.min(1, updateTask.progress)) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-muted-foreground">来源仓库：</span>
                 <button
@@ -801,6 +867,73 @@ export function OverviewPanel() {
               </div>
             </div>
           )}
+
+          <div className="mt-4 border-t border-border/70 pt-3">
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              <History className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span className="font-medium">历史备份</span>
+              <Badge tone="outline" className="font-tabular">
+                {skillBackups.length}
+              </Badge>
+              <span className="ml-auto text-[11px] text-muted-foreground">
+                更新或回滚前的版本保存在 workspace/_archive/pack-backups/
+              </span>
+            </div>
+            {skillBackups.length === 0 ? (
+              <div className="mt-2 text-[11.5px] leading-relaxed text-muted-foreground">
+                还没有历史备份。更新技能时会自动把旧版本备份到这里，可用于一键回滚。
+              </div>
+            ) : (
+              <ul className="mt-2 space-y-1.5">
+                {visibleBackups.map((backup) => (
+                  <li
+                    key={backup.name}
+                    className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-background/40 px-3 py-2 text-[11.5px]"
+                  >
+                    <span className="font-tabular text-foreground">{backup.createdAt}</span>
+                    {backup.version && (
+                      <Badge tone="outline" className="font-mono">
+                        {backup.version}
+                      </Badge>
+                    )}
+                    <Badge tone={backup.reason === "rollback" ? "neutral" : "outline"}>
+                      {backup.reason === "rollback" ? "回滚前备份" : "更新前备份"}
+                    </Badge>
+                    <span
+                      className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-muted-foreground"
+                      title={`${backup.name} · ${backup.path}`}
+                    >
+                      {backup.name}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-6 shrink-0 px-2 text-[11px]"
+                      loading={rollbackBusy}
+                      disabled={Boolean(rollbackTask)}
+                      onClick={() => askRollback(backup)}
+                    >
+                      <Undo2 className="size-3" aria-hidden="true" />
+                      回滚
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {rollbackTask && (
+              <div className="mt-2 flex items-center gap-2 text-[11.5px] text-muted-foreground">
+                <Spinner className="size-3.5 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">{rollbackTask.message || "正在回滚…"}</span>
+                <span className="shrink-0 font-tabular">{rollbackTask.phase}</span>
+              </div>
+            )}
+            {skillBackups.length > visibleBackups.length && (
+              <div className="mt-1.5 text-[11px] text-muted-foreground">
+                另有 {skillBackups.length - visibleBackups.length} 个更早的备份保存在
+                workspace/_archive/pack-backups/。
+              </div>
+            )}
+          </div>
         </section>
 
         <div className="flex items-center gap-2 px-1 text-[11px] leading-relaxed text-muted-foreground">

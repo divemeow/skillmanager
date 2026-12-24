@@ -26,6 +26,7 @@ import type {
   ScanProgressEvent,
   ScanStartedEvent,
   ScanStatus,
+  SkillBackup,
   SkillDocument,
   SkillProfileInput,
   SkillUpdateCompleteEvent,
@@ -201,6 +202,7 @@ interface AppStore {
   tasks: BackgroundTask[];
   tasksOpen: boolean;
   agentCandidates: AgentCandidate[];
+  skillBackups: SkillBackup[];
 
   init: () => Promise<void>;
   retryInit: () => Promise<void>;
@@ -257,6 +259,9 @@ interface AppStore {
   handleSkillUpdateComplete: (event: SkillUpdateCompleteEvent) => Promise<void>;
   checkSkillUpdate: (slug: string) => Promise<void>;
   updateSkill: (slug: string) => Promise<void>;
+  startAllSkillUpdates: () => Promise<boolean>;
+  loadSkillBackups: (slug: string) => Promise<void>;
+  rollbackSkill: (slug: string, backup?: string) => Promise<void>;
   checkAppUpdate: () => Promise<void>;
   maybeAutoUpdate: () => Promise<void>;
   downloadAppUpdate: (assetName: string) => Promise<void>;
@@ -403,7 +408,7 @@ export const useAppStore = create<AppStore>((set, get) => {
   const store: AppStore = {
     booted: false,
     bootError: null,
-    version: "1.3.2",
+    version: "1.3.3",
     workspace: null,
     dataDir: "",
     agents: [],
@@ -426,7 +431,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     categories: [],
     packs: [],
     packTotal: 0,
-    counts: { all: 0, enabled: 0, risk: 0 },
+    counts: { all: 0, enabled: 0, risk: 0, updates: 0 },
     listLoading: false,
     listError: null,
     selectedSlug: null,
@@ -459,6 +464,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     tasks: [],
     tasksOpen: false,
     agentCandidates: [],
+    skillBackups: [],
 
     init: async () => {
       if (initPromise) return initPromise;
@@ -575,6 +581,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         selectedSkillId:
           options?.skillId ?? (state.selectedSlug === slug ? state.selectedSkillId : null),
         activeTab: options?.tab ?? state.activeTab,
+        skillBackups: state.selectedSlug === slug ? state.skillBackups : [],
       }));
       const agentIds = currentSelected(get());
       try {
@@ -591,6 +598,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           selectedSkillId: preferred,
           detailRefreshTick: get().detailRefreshTick + 1,
         });
+        void get().loadSkillBackups(slug);
         if (get().activeTab === "doc" && preferred) {
           await loadDoc(preferred);
         }
@@ -1037,6 +1045,35 @@ export const useAppStore = create<AppStore>((set, get) => {
         }
         return;
       }
+      if (task.taskType === "skill_update" || task.taskType === "skill_rollback") {
+        if (!TERMINAL_TASK_STATUSES.has(task.status)) return;
+        if (previous && previous.status === task.status) return;
+        const slug = task.source || String(task.data?.slug ?? "");
+        const message = String(task.data?.message ?? task.message ?? "");
+        if (task.status === "succeeded") {
+          get().addToast(
+            "success",
+            task.taskType === "skill_update" ? `已更新 ${slug}` : `已回滚 ${slug}`,
+            message,
+          );
+          await get().refreshBootstrap();
+          await get().loadListNow({ silent: true });
+          if (slug && get().selectedSlug === slug) await get().refreshDetail();
+        } else if (task.status === "failed") {
+          get().addToast(
+            "error",
+            task.taskType === "skill_update" ? "更新技能失败" : "回滚技能失败",
+            [task.error?.message ?? task.message, task.hint].filter(Boolean).join(" "),
+          );
+        } else if (task.status === "cancelled") {
+          get().addToast(
+            "info",
+            task.taskType === "skill_update" ? "已取消技能更新" : "已取消版本回滚",
+            task.message,
+          );
+        }
+        return;
+      }
       if (!TERMINAL_TASK_STATUSES.has(task.status)) return;
       if (previous && previous.status === task.status) return;
       if (task.taskType === "app_update_download") {
@@ -1360,11 +1397,79 @@ export const useAppStore = create<AppStore>((set, get) => {
       if (get().pending[key]) return;
       set((s) => ({ pending: { ...s.pending, [key]: true } }));
       try {
-        const result = await api.updateSkill(slug);
-        get().addToast("success", `已更新 ${slug}`, `旧版本已备份到 ${result.backupPath}`);
-        await reloadAfterMutation();
+        const task = await api.updateSkill(slug);
+        const immediate = TERMINAL_TASK_STATUSES.has(task.status);
+        await get().handleTaskUpdate(task);
+        if (!immediate) {
+          get().addToast(
+            "info",
+            `已将更新 ${slug} 加入后台任务`,
+            "可在顶栏「后台任务」查看下载进度、取消或重试。",
+          );
+        }
       } catch (error) {
         get().addToast("error", "更新技能失败", errorMessage(error));
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    startAllSkillUpdates: async () => {
+      const key = pendingKey("skillUpdatesAll");
+      if (get().pending[key]) return false;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const tasks = await api.startSkillUpdates();
+        if (tasks.length === 0) {
+          get().addToast("info", "没有可更新的技能", "请先扫描技能更新。");
+          return false;
+        }
+        const immediate = tasks.filter((task) => TERMINAL_TASK_STATUSES.has(task.status));
+        set((state) => ({
+          tasks: tasks.reduce(mergeTask, state.tasks),
+          tasksOpen: true,
+        }));
+        get().addToast(
+          "info",
+          `已加入 ${tasks.length} 个技能更新任务`,
+          "在后台网络通道依次执行，每个技能更新前都会自动备份旧版本；可在「后台任务」查看进度、取消或重试。",
+        );
+        for (const task of immediate) await get().handleTaskUpdate(task);
+        return true;
+      } catch (error) {
+        get().addToast("error", "批量更新技能失败", errorMessage(error));
+        return false;
+      } finally {
+        set((s) => ({ pending: omitKey(s.pending, key) }));
+      }
+    },
+
+    loadSkillBackups: async (slug) => {
+      try {
+        const backups = await api.listSkillBackups(slug);
+        if (get().selectedSlug === slug) set({ skillBackups: backups });
+      } catch {
+        if (get().selectedSlug === slug) set({ skillBackups: [] });
+      }
+    },
+
+    rollbackSkill: async (slug, backup) => {
+      const key = pendingKey("rollbackSkill", slug);
+      if (get().pending[key]) return;
+      set((s) => ({ pending: { ...s.pending, [key]: true } }));
+      try {
+        const task = await api.startSkillRollback(slug, backup ?? null);
+        const immediate = TERMINAL_TASK_STATUSES.has(task.status);
+        await get().handleTaskUpdate(task);
+        if (!immediate) {
+          get().addToast(
+            "info",
+            `已开始回滚 ${slug}`,
+            "回滚在本机执行，完成后会刷新技能内容、版本与历史备份。",
+          );
+        }
+      } catch (error) {
+        get().addToast("error", "回滚技能失败", errorMessage(error));
       } finally {
         set((s) => ({ pending: omitKey(s.pending, key) }));
       }

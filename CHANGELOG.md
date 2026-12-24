@@ -2,6 +2,31 @@
 
 所有重要变更记录在此文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。自 1.3.1 起版本号每次更新递增 0.0.1（patch 位 +1：1.3.0 → 1.3.1 → 1.3.2 …）。
 
+## 1.3.3 - 2026-12-24
+
+依据 `SPEC.md §18` 的增量规格：补齐「技能更新」闭环——单个技能更新纳入统一后台任务队列，支持批量更新全部可更新技能、历史备份列表与一键回滚。
+
+### Added
+
+- **技能更新任务化**：新任务类型 `skill_update`（`network` 通道串行，`IO` 错误按 2s/4s 自动退避重试 2 次），命令 `start_skill_update({ slug })`（同一技能已有活动任务时复用）；阶段 `检查远端 → 下载更新（进度 ≥150ms 节流）→ 解压与检查 → 备份并替换`，支持取消（下载分块/阶段边界中止并清理 staging）与手动重试；更新结果写入任务 `data`（`slug/backupPath/subSkills/message`）。移除同步命令 `update_skill`。
+- **批量更新全部可更新技能**：`db::list_updatable_slugs` 与命令 `start_skill_updates`（为每个可更新技能入队一个 `skill_update` 任务，活动任务复用）；`FilterCounts.updates` 计数；左侧列表头部在有可更新技能时显示「全部更新 (N)」按钮，确认对话框说明将依次更新且每个技能更新前自动备份，确认后入队并打开「后台任务」面板。
+- **历史备份与一键回滚**：`apply_skill_update` 与回滚前备份统一经 `backup_pack_dir` 写入 `<workspace>/_archive/pack-backups/<slug>-<YYYYMMDD-HHMMSS>[-<millis>]`，并写旁车 `<name>.json`（`slug/version/reason/createdAt`）；命令 `list_skill_backups({ slug }) -> [SkillBackup]` 按时间倒序列出备份（兼容无旁车旧备份：`reason=update`）；命令 `start_skill_rollback({ slug, backup? }) -> BackgroundTask`（`skill_rollback` 任务，`local` 通道，入队前校验备份存在，缺省取最新备份）；`updates::apply_skill_rollback` 先备份当前版本（`reason=rollback`，记录当前版本，便于回滚后再次更新回来），再替换目录、强制重扫该技能、协调挂载、恢复备份记录的版本，并把 `pack_updates` 状态置回 `update_available`。
+- **概览「历史备份」区域**：来源与更新卡片底部列出最新 6 个备份（时间、版本徽章、「更新前备份 / 回滚前备份」标签、目录名、回滚按钮与确认对话框），并显示回滚任务阶段；「更新到最新」按钮在活动 `skill_update` 任务期间显示任务阶段并展示进度文本。
+- **任务面板**：`TasksDialog` 新增类型标签「更新技能」「回滚技能版本」，说明与空状态文案补充技能更新与回滚。
+
+### Changed
+
+- `updates::prepare_skill_update_with` 支持阶段、下载进度与取消回调（`prepare_skill_update` 保留为无回调包装）；更新与回滚替换目录后强制重扫目标技能（移除其指纹缓存，避免新旧文件大小与 mtime 相同导致跳过重扫）。
+- store 新增 `startAllSkillUpdates`、`loadSkillBackups`、`rollbackSkill` 与 `skillBackups` 状态；`updateSkill` 改走任务队列；`handleTaskUpdate` 处理 `skill_update`/`skill_rollback` 终态并刷新列表、详情与历史备份；Mock 同步实现（含备份列表、版本恢复与 `update_available` 状态回置）并移除 `update_skill`。
+- 版本号递增为 `1.3.3`；三处版本号、`verify-release.mjs` 断言、`e2e-real.mjs` 报告版本、Mock 与测试同步。
+
+### Verified
+
+- `npm run verify:web`：lint/tsc 通过；Vitest 42/42；首屏 JS 175.81 KiB gzip（180,033 bytes，预算 250 KiB）；7 个懒加载 chunk（含 `TasksDialog`）；生产包无 Mock；无 bat 启动链路。
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；`cargo test` 95 passed / 0 failed / 2 ignored。
+- 发布产物：`skillmanager.exe` 12,612,608 bytes；`SkillManager_1.3.3_x64-setup.exe` 6,279,547 bytes（SHA-256 `68d5d335824d138ea76a266c79f2fa78357007942e7d2e3e5df743309b2563ce`）；`SkillManager_1.3.3_x64-portable.zip` 5,649,765 bytes（SHA-256 `4f2535f653555fadb5b837dddfbd82fe30c7c297ef63806ba0e624e191f72014`）；`RELEASE_CHAIN_OK version=1.3.3`；构建后 exe/安装器扫描无本机用户名路径。
+- 真实 release exe 隔离验证 `VERIFY_133_OK`：历史备份列表与「更新前备份」标签、回滚确认对话框、本地通道 `skill_rollback` 任务成功（toast、版本 `main@rollback133`、内容标记恢复、`rollback` 安全备份、消费的备份移除、任务面板「回滚技能版本」）；`FilterCounts.updates=1`、左侧「全部更新 (1)」确认流程、`skill_update` 任务入队（`network`、`maxRetries=2`）与面板取消（`cancelled` + 未修改技能库 hint）。
+
 ## 1.3.2 - 2026-12-24
 
 依据 `SPEC.md §17` 的增量规格：统一后台任务调度（并行/限流/重试）、自动扫描更新、复制能力、同名区分、概览精简、挂载目标管理、系统托盘与开机自启、分类管理、探查面板优化。

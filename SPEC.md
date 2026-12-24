@@ -1,9 +1,9 @@
-# SkillManager V1.3.2 规格说明书（SPEC）
+# SkillManager V1.3.3 规格说明书（SPEC）
 
-> 状态：V1.3.2 增量已锁定（V1.0.0 基线 + §13 / §14 / §15 / §16 / §17 增补）  
+> 状态：V1.3.3 增量已锁定（V1.0.0 基线 + §13 / §14 / §15 / §16 / §17 / §18 增补）  
 > 生效日期：2026-12-24（V1.0.0 基线 2026-12-19）  
 > 规格地位：**文档即源码。SPEC 是唯一真实数据源。** 任何实现必须先能追溯到本文件中的条款；实现需要偏离时，先修改本 SPEC、写明理由与影响，再改代码。  
-> **优先级：§17 是 V1.3.2 的增量规格，与前文（含 §13–§16）冲突时一律以 §17 为准；§16 优先于 §15，§15 优先于 §14，§14 优先于 §13，§13 仍优先于 §1–§11。**  
+> **优先级：§18 是 V1.3.3 的增量规格，与前文（含 §13–§17）冲突时一律以 §18 为准；§17 优先于 §16，§16 优先于 §15，§15 优先于 §14，§14 优先于 §13，§13 仍优先于 §1–§11。**  
 > 诊断依据：`DIAGNOSIS.md`（阶段 0 输出）
 
 ---
@@ -473,6 +473,7 @@ npm run bench:ui
 | 2026-12-20 | 1.2.0 | 新增 §14（优先级最高）：ZIP 多选与批量安装（`install_skills_batch`）；技能元数据/官方链接编辑与 schema v3 回填；批量元数据 JSON 导入与 AI 提示词；GitHub 仓库链接安装（`kind=github`）；从 GitHub 链接探查仓库级基础元数据；v1.2.0 发布与自更新验证 |
 | 2026-12-23 | 1.3.0 | 新增 §15（优先级最高）：重新引入「技能包」作为**类型标签**（`kind=skill/bundle`，schema v4 + `kind_source`），按 SKILL.md 布局自动判定、可手动/批量导入修正且重扫不覆盖；安装结果与列表/详情/编辑界面区分技能与技能包；元数据 AI 提示词按类型分别指导整包/单技能概述。**修订 §13 的「不再使用技能包概念」**：理由——GitHub 上大量仓库是多技能合集，与单技能仓库不加区分会误导安装与元数据生成；技能包只是类型标签，挂载模型不变（仍一条顶层联接 + 总开关，§13.3 不变更） |
 | 2026-12-23 | 1.3.1 | 新增 §16（优先级最高）：GitHub 链接安装改为后台异步任务（`start_install_jobs` / `list_install_jobs` / `cancel_install_job` / `clear_finished_install_jobs` + `install-job:update` 事件 + 顶栏「安装任务」入口与进度/取消 UI），不再用模态框阻塞页面；GitHub 解析增强（`/blob/<分支>/…/SKILL.md` 链接、单技能仓库根 SKILL.md 重复副本去重、无可解析 SKILL.md/下载失败时给出明确提示与手动安装引导）；版本号规则改为每次更新递增 0.0.1（1.3.0 → 1.3.1：patch 位 +1） |
+| 2026-12-24 | 1.3.3 | 新增 §18（优先级最高）：技能更新闭环——单个技能更新改为统一后台任务 `skill_update`（`start_skill_update`，网络通道串行、进度/取消/自动重试），移除同步命令 `update_skill`；批量更新全部可更新技能 `start_skill_updates` 与 `FilterCounts.updates` / 左侧「全部更新 (N)」确认入口；`_archive/pack-backups/` 旁车元数据、`list_skill_backups` 历史备份列表与本地任务 `skill_rollback`（`start_skill_rollback`）一键回滚，回滚前自动备份当前版本并可再次更新 |
 | 2026-12-24 | 1.3.2 | 新增 §17（优先级最高）：统一后台任务调度（network 串行 / local 并行、失败自动重试退避、手动重试、取消；install / skill_update_scan / app_update_download / agent_scan / probe_scan 五类任务与 `task:update` 事件；`TasksDialog` 取代安装任务面板）；自动扫描更新开关与可填写 1–365 天间隔（空闲 5 秒入队、记录 `last_skill_scan_at`）；技能名/来源仓库链接复制；左侧名称下方显示「仓库\名称」；概览精简为「技能包（拥有 N 个子技能）」并删除旧顶层技能说明；挂载目标手动添加目录与后台扫描候选（用户确认后添加）；系统托盘留存与开机自启（默认关闭，HKCU Run `--hidden` 仅托盘启动）；移除「有风险」筛选并左对齐「全部分类」；分类管理（新增/重命名/删除并同步主界面）；探查内置技能单行下拉与后台扫描按钮 |
 
 ---
@@ -795,3 +796,42 @@ npm run bench:ui
 - `npm run verify:web` 通过（store 测试覆盖后台任务/取消/重试/清理、分类管理同步、挂载目标扫描与用户确认添加、探查任务；7 个懒加载 chunk 含 `TasksDialog`）。
 - 版本号三处一致为 `1.3.2`；`CHANGELOG.md` 增加 `1.3.2 - 2026-12-24`；tag `v1.3.2`；Release v1.3.2 含安装器、便携 zip、SHA256SUMS。
 - 真实 exe 验证：隔离安装目录下验证任务面板（后台安装/扫描任务/取消/重试）、设置项持久化（自动扫描、托盘、开机自启注册表值）、分类管理与挂载目标添加；`D:\APP\SkillManager` 通过应用内「设置 → 应用更新」从 v1.3.1 升级到 v1.3.2，`data/` 保留。
+
+---
+
+## 18. V1.3.3 增量规格（2026-12-24，优先级最高）
+
+> 需求来源：维护者指令「进行下个版本迭代，你来主导一切」——补齐「技能更新」闭环：单个技能更新从同步命令改为统一后台任务，支持批量更新全部可更新技能，并保留与管理更新前的版本备份以支持一键回滚。版本号按 §16 规则递增为 1.3.3。
+
+### 18.1 单个技能更新任务化（`skill_update`）
+
+- 取消同步命令 `update_skill`；新增命令 `start_skill_update({ slug }) -> BackgroundTask`：校验 workspace 已配置、技能存在且登记了官方来源仓库（`owner`/`repo_slug` 非空，否则 `INVALID_ARGUMENT`）；同一 `slug` 已有 `queued`/`running` 的 `skill_update` 任务时复用并返回该任务。
+- 任务类型 `skill_update`：`lane=network`（与安装、更新扫描、应用下载共用串行网络通道），`max_retries=2`（`IO` 错误按 2s/4s 自动退避重试），`source=slug`、`kind="skill_update"`；阶段：`检查远端` → `下载更新`（进度 0–1，按 ≥150ms 节流）→ `解压与检查` → `备份并替换` → `已完成`。
+- `updates::prepare_skill_update_with(workspace, source, on_phase, on_download, is_cancelled)`：检查远端（`fetch_remote_head`）→ 下载 codeload zip（`download_url_to_file_with`，进度回调返回 `false` 即中止并清理 `.part`）→ 解压、越界校验与 `SKILL.md` 检查；任一步骤失败或取消都会清理 staging 目录。`prepare_skill_update` 保留为无回调包装。运行中调用 `cancel_task` 时在下载分块或阶段边界中止，状态 `cancelled`，技能库不被修改。
+- 任务成功后结果写入 `data`：`{ slug, backupPath, subSkills, message }`（`result` 仍为安装任务专用）；失败沿用 `apply_failure` 与 `hint`（`SKILL_UPDATE_HINT`：旧版本未被替换，网络中断自动重试，也可在后台任务中手动重试）。
+
+### 18.2 批量更新全部可更新技能（`start_skill_updates`）
+
+- `db::list_updatable_slugs(conn)` 返回 `pack_updates.status = 'update_available'` 的技能 slug；命令 `start_skill_updates() -> [BackgroundTask]` 为每个可更新技能入队一个 `skill_update` 任务（已有活动任务的复用），无可更新技能时返回 `INVALID_ARGUMENT`「当前没有可更新的技能，请先扫描技能更新」；任务在后台网络通道依次串行执行，可在「后台任务」面板逐个取消或重试。
+- `FilterCounts` 新增 `updates`（当前搜索条件下 `update_available` 的技能数）；左侧列表头部在原「开关作用于全部所选目标」位置，当 `counts.updates > 0` 时显示「全部更新 (N)」按钮：先弹确认对话框说明将依次更新 N 个技能且每个技能更新前自动备份，确认后调用 `startAllSkillUpdates`（store）入队并打开「后台任务」面板。
+
+### 18.3 版本备份与一键回滚（`skill_rollback`）
+
+- **备份元数据**：`apply_skill_update` 与回滚前备份统一由 `backup_pack_dir(workspace, dest, slug, version, reason)` 完成——在 `<workspace>/_archive/pack-backups/` 下创建唯一目录 `<slug>-<YYYYMMDD-HHMMSS>[-<millis>]` 并用 `rename` 移入旧目录，同时写入同名旁车文件 `<name>.json`：`{ slug, version, reason: update|rollback, createdAt }`（尽力而为，不阻塞主流程）。
+- 命令 `list_skill_backups({ slug }) -> [SkillBackup]`（`name, slug, path, createdAt, version, reason`）：只列出 `<slug>-` 前缀且后缀为时间戳格式（`YYYYMMDD-HHMMSS` 或带 `-<millis>`）的目录，按时间倒序；无旁车文件的旧备份 `reason` 视为 `update`、`version` 为空；slug 经 `validate_mount_name` 校验。
+- 命令 `start_skill_rollback({ slug, backup? }) -> BackgroundTask`：`backup` 为空时取最新备份；入队前解析并校验备份存在（无备份/不存在返回 `NOT_FOUND`，slug 非法返回 `INVALID_MOUNT_NAME`，路径越界返回 `PATH_ESCAPE`）；同一 slug 已有活动的 `skill_rollback` 任务时复用。任务类型 `skill_rollback`：`lane=local`（本机文件操作，`max_retries=0`），`source=slug`，阶段 `准备回滚` → `替换并扫描`。
+- `updates::apply_skill_rollback(conn, workspace, agents, slug, backup)`：先把当前版本备份（`reason=rollback`，记录当前 `packs.version`，便于回滚后再次前进），再把目标备份目录 `rename` 回 `vault/_packs/<slug>`（失败则还原当前版本目录并报错）；随后全量重扫、`apply_scan`、`reconcile_mounts`（挂载联接路径不变）；`packs.version` 恢复为备份旁车记录的版本（缺省回退到根 `SKILL.md` 版本）；若 `pack_updates` 有 `remote_sha`，状态置回 `update_available` 并提示「已回滚到备份 …；可再次更新到最新提交」；返回 `SkillUpdateResult`（`backupPath` 为回滚前安全备份路径），`data` 写入同一结果。
+
+### 18.4 前端与任务面板
+
+- `TasksDialog` 类型标签新增 `skill_update: 更新技能`、`skill_rollback: 回滚技能版本`，说明文案补充技能更新与回滚；`BackgroundTask.taskType` 联合类型同步新增。
+- store：`updateSkill(slug)` 改为 `api.startSkillUpdate` 入队并处理即时终态；新增 `startAllSkillUpdates()`、`loadSkillBackups(slug)`、`rollbackSkill(slug, backup?)` 与 `skillBackups` 状态（`selectPack` 时刷新、切换技能时重置）；`handleTaskUpdate` 在 `skill_update`/`skill_rollback` 终态时 toast（成功 / 失败+hint / 取消）、`refreshBootstrap`、`loadListNow({ silent: true })`，当前技能匹配时 `refreshDetail()`（同时刷新历史备份）。
+- 概览「来源与更新」卡片：「更新到最新」按钮在存在活动 `skill_update` 任务时显示该任务阶段并禁用重复点击，任务运行时显示阶段/进度文本；卡片底部新增「历史备份」区域（`History` 图标 + 数量）：列出最新 6 个备份（时间、版本徽章、来源标签「更新前备份 / 回滚前备份」、目录名），每条提供「回滚」按钮 → 确认对话框说明当前版本会先备份、替换后自动重扫且挂载不变 → `rollbackSkill`；无备份时说明更新时会自动备份；超过 6 个显示其余数量（仍保存在 `_archive/pack-backups/`）。
+- Mock 后端同步：`start_skill_update`、`start_skill_updates`、`start_skill_rollback`、`list_skill_backups` 与任务队列中的 `skill_update`/`skill_rollback` 模拟（含备份列表、版本恢复与 `update_available` 状态回置）；移除 `update_skill`。
+
+### 18.5 V1.3.3 验收
+
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` 通过；新增测试覆盖：`list_skill_backups` 排序/旁车读取/非法名称拒绝、`start_skill_rollback` 任务执行后版本与内容恢复且回滚前版本生成安全备份、`start_skill_update`/`start_skill_updates` 的校验与去重、`FilterCounts.updates` 计数。
+- `npm run verify:web` 通过；store 测试覆盖技能更新任务入队与终态刷新、全部更新、历史备份加载与回滚（含版本恢复）。
+- 版本号三处一致为 `1.3.3`；`CHANGELOG.md` 增加 `1.3.3 - 2026-12-24`；tag `v1.3.3`；Release v1.3.3 含安装器、便携 zip、SHA256SUMS。
+- 真实 exe 验证：隔离安装目录下验证后台任务面板显示更新/回滚任务类型、历史备份列表与回滚确认流程（可用本地构造的备份目录）；`D:\APP\SkillManager` 通过应用内「设置 → 应用更新」从 v1.3.2 升级到 v1.3.3，`data/` 保留。

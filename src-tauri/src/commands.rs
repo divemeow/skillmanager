@@ -9,8 +9,8 @@ use crate::models::{
     AppUpdateInfo, AutoUpdateResult, BackgroundTask, BatchResult, Bootstrap, CategoryCount,
     ClearResult, InstallBatchInput, InstallBatchResult, InstallFailure, InstallInput,
     InstallResult, ListQuery, MetadataImportInput, MetadataImportResult, PackDetail,
-    PackListResponse, Prefs, ReclassifyResult, ScanStarted, SkillDocument, SkillListResponse,
-    SkillProfileInput, SkillProfileResult, SkillUpdateInfo, SkillUpdateResult, SourceProbeInput,
+    PackListResponse, Prefs, ReclassifyResult, ScanStarted, SkillBackup, SkillDocument,
+    SkillListResponse, SkillProfileInput, SkillProfileResult, SkillUpdateInfo, SourceProbeInput,
     SourceProbeResult, StartupMetrics, StartupReport, SummaryResult, TaskIdInput,
 };
 use crate::state::{report_ui_ready as write_ready, start_scan, AppState, CoreState, ScanMode};
@@ -84,6 +84,14 @@ pub struct ProbeDocInput {
 #[serde(rename_all = "camelCase")]
 pub struct SkillSlugInput {
     pub slug: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRollbackInput {
+    pub slug: String,
+    #[serde(default)]
+    pub backup: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -621,33 +629,36 @@ pub async fn check_skill_update(
 }
 
 #[tauri::command]
-pub async fn update_skill(
+pub fn start_skill_update(
     state: State<'_, AppState>,
     input: SkillSlugInput,
-) -> AppResult<SkillUpdateResult> {
-    let inner = state.inner.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let (workspace, source) = {
-            let core = inner.core.lock();
-            let Some(ws) = core.workspace.clone() else {
-                return Err(AppError::workspace("尚未配置技能库 workspace"));
-            };
-            let source = db::get_pack_source(&core.db, &input.slug)?
-                .ok_or_else(|| AppError::not_found(format!("未找到技能：{}", input.slug)))?;
-            (ws, source)
-        };
-        let prepared = crate::updates::prepare_skill_update(&workspace, &source)?;
-        let mut core = inner.core.lock();
-        let CoreState { db, agents, .. } = &mut *core;
-        let result =
-            crate::updates::apply_skill_update(db, &workspace, agents, &input.slug, &prepared);
-        if result.is_err() {
-            prepared.cleanup();
-        }
-        result
-    })
-    .await
-    .map_err(|e| AppError::internal(format!("更新技能失败：{e}")))?
+) -> AppResult<BackgroundTask> {
+    crate::tasks::start_skill_update(&state.inner, &input.slug)
+}
+
+#[tauri::command]
+pub fn start_skill_updates(state: State<'_, AppState>) -> AppResult<Vec<BackgroundTask>> {
+    crate::tasks::start_skill_updates(&state.inner)
+}
+
+#[tauri::command]
+pub fn start_skill_rollback(
+    state: State<'_, AppState>,
+    input: SkillRollbackInput,
+) -> AppResult<BackgroundTask> {
+    crate::tasks::start_skill_rollback(&state.inner, &input.slug, input.backup.as_deref())
+}
+
+#[tauri::command]
+pub fn list_skill_backups(
+    state: State<'_, AppState>,
+    input: SkillSlugInput,
+) -> AppResult<Vec<SkillBackup>> {
+    let core = state.inner.core.lock();
+    let Some(workspace) = core.workspace.as_ref() else {
+        return Err(AppError::workspace("尚未配置技能库 workspace"));
+    };
+    crate::updates::list_skill_backups(workspace, &input.slug)
 }
 
 #[tauri::command]

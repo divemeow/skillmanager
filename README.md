@@ -4,6 +4,7 @@
 
 - 原生桌面应用（Tauri 2 + Rust + React 19），双击即用，不需要 `启动.bat`、Python 或浏览器
 - **区分「技能」与「技能包」（V1.3.0）**：目录内只有一个 `SKILL.md` → 技能；整合多个 `SKILL.md` 的合集（如 GitHub skills 合集仓库）→ 技能包。类型自动判定、可手动修正，技能包整包由一个总开关挂载/撤下
+- **技能更新闭环（V1.3.3）**：单个技能更新进入统一后台任务队列（网络通道串行、下载进度、可取消、失败自动退避重试/手动重试）；左侧「全部更新 (N)」确认后批量更新全部可更新技能；「来源与更新」卡片新增「历史备份」列表与一键回滚（回滚前自动备份当前版本，回滚后可再次更新回来）。
 - **统一后台任务与自动扫描更新（V1.3.2）**：GitHub 安装、技能更新扫描、应用更新下载走低并发网络通道（自动重试/退避），挂载目标扫描与内置技能探查走本地并行通道；顶栏「后台任务」可查看/取消/重试；「自动扫描更新」默认关闭，可填 1–365 天间隔，空闲时入队。
 - **系统集成（V1.3.2）**：可选「关闭后保留系统托盘图标」（单击托盘显示主界面、右键退出）与「开机自启」（仅托盘启动），默认均关闭。
 - **分类管理与复制/区分（V1.3.2）**：设置中可新增/重命名/删除分类并同步左侧；技能名称与来源仓库链接可复制；左侧名称下方显示「仓库\名称」区分同名条目；探查面板改为下拉选择 + 后台扫描。
@@ -14,7 +15,7 @@
 - 不捆绑 Python / Node 运行时：优先探测本机已有依赖（包括旧版 `_deps/`），缺失时给出官方安装指引
 - 支持从文件夹 / 多个 ZIP / GitHub 仓库链接安装技能，按官方 GitHub 来源检查/更新技能，应用自更新（默认关闭，空闲时检查）
 - 支持编辑技能元数据与官方链接、从 GitHub 链接探查基础元数据、批量导入 AI 生成的元数据 JSON（内置提示词模板）
-- 许可证：[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)（SPDX: `MIT OR Apache-2.0`） · 平台：Windows 10/11 x64 · 版本：`1.3.2`
+- 许可证：[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)（SPDX: `MIT OR Apache-2.0`） · 平台：Windows 10/11 x64 · 版本：`1.3.3`
 - GitHub 仓库：<https://github.com/divemeow/skillmanager>
 - **AI 辅助声明**：本项目代码由 AI 辅助生成（DeepSeek V4.1 Flash 1214 + Claude 客户端 / Claude Code），并经维护者审阅、测试与验证；详见文末「AI 辅助声明」。
 
@@ -28,8 +29,8 @@
 
 | 产物 | 说明 |
 |---|---|
-| `SkillManager_1.3.2_x64-setup.exe`（推荐） | NSIS 安装器，可安装到自定义目录（如 `D:\APP\SkillManager`），自动包含运行所需文件 |
-| `SkillManager_1.3.2_x64-portable.zip` | 便携版「散文件」目录：解压到任意目录，双击 `skillmanager.exe` 即可，**每次启动不会自解压** |
+| `SkillManager_1.3.3_x64-setup.exe`（推荐） | NSIS 安装器，可安装到自定义目录（如 `D:\APP\SkillManager`），自动包含运行所需文件 |
+| `SkillManager_1.3.3_x64-portable.zip` | 便携版「散文件」目录：解压到任意目录，双击 `skillmanager.exe` 即可，**每次启动不会自解压** |
 
 > 便携 zip 由 GNU 工具链构建时包含 `skillmanager.exe` + `WebView2Loader.dll` + `README-PORTABLE.txt` 三个散文件，exe 与 DLL 必须放在同一目录（`SHA256SUMS.txt` 一并校验）；MSVC 工具链构建静态链接 loader，目录中只有 exe 与说明。两次启动之间不会产生临时解压目录。推荐优先使用 NSIS 安装器；升级安装会保留安装目录下的 `data/`。
 
@@ -41,7 +42,7 @@
   - `updates/`（应用自更新下载的安装包）
   - `legacy-appdata/`（迁移旧数据时的完整备份）
 - 首次启动若 `<data_dir>/skillmanager.db` 不存在，而旧位置 `%APPDATA%\io.skillmanager.desktop\`（或 `%LOCALAPPDATA%` 同名目录）存在 `skillmanager.db`，会先把旧目录完整复制到 `<data_dir>/legacy-appdata/`，再把数据库（及 `-wal`/`-shm`）复制到 `<data_dir>/`，成功后移除旧目录；失败只告警、绝不丢数据。V1.0 的 `user_version=1` 数据库会在首次打开时原地升级到 `user_version=4`（新增分类来源、适用标签、依赖来源、`pack_updates` 表，并按新 13 类体系重新分类，96 条中文概述原样保留；V1.2 起同时从 `skills` 表回填为空的 pack 描述/版本/许可；V1.3 起新增 `kind_source` 并按 SKILL.md 数量回填 技能/技能包 类型）。
-- 技能更新备份写入 `<workspace>/_archive/pack-backups/<slug>-<时间戳>/`，同样不写入用户目录。
+- 技能更新/回滚备份写入 `<workspace>/_archive/pack-backups/<slug>-<时间戳>/`（同名 `.json` 旁车记录版本与原因），同样不写入用户目录。
 
 首次启动会自动按以下顺序寻找技能库（workspace），不需要手动运行任何脚本：
 
@@ -62,7 +63,7 @@
 ]
 ```
 
-> Windows 10 需要 WebView2 Runtime；安装器已内嵌引导程序（`embedBootstrapper`），Windows 11 通常已自带。V1.3.2 安装包未做代码签名，SmartScreen 可能提示「未知发布者」，请核对外置 `SHA256SUMS.txt`。
+> Windows 10 需要 WebView2 Runtime；安装器已内嵌引导程序（`embedBootstrapper`），Windows 11 通常已自带。V1.3.3 安装包未做代码签名，SmartScreen 可能提示「未知发布者」，请核对外置 `SHA256SUMS.txt`。
 
 ### 从源码运行
 
@@ -79,7 +80,7 @@ npm run tauri dev
 npm run dev   # http://127.0.0.1:1420
 ```
 
-## 功能（V1.3.2）
+## 功能（V1.3.3）
 
 ### 多目标挂载与设置
 
@@ -159,7 +160,7 @@ npm run dev   # http://127.0.0.1:1420
   - **安装任务面板**（顶栏「安装任务」按钮，进行中数量徽标）：列出后台任务（来源、状态、阶段、进度条、结果类型与子技能数、错误原因与引导）；排队/进行中的任务可取消（下载中取消会在下一个分块中止并清理 staging），已完成任务可一键清除；失败任务提供「打开来源页面」。**无法解析的仓库**（没有 `SKILL.md`、子目录不存在、私有仓库或分支错误导致的下载失败、同名冲突等）会给出具体原因与手动安装指引：可改用 `/tree/<分支>/<子目录>`（或指向 `SKILL.md` 的 `/blob/`）链接，或打开仓库 README 手动下载后用「本地文件夹 / ZIP」安装；**SkillManager 只检测依赖，不执行任何依赖安装**。
   - **同名仓库并存**：GitHub 自动目录名（仓库名/子目录名）与已有目录冲突时自动改用 `<owner>-<目录名>`（如 `supabase-agent-skills`），多个同名合集仓库可同时安装；手动指定的目录名不回退。
   - **单技能仓库去重**：仓库根目录已有 `SKILL.md`、同时又在嵌套目录放了字节完全一致的单文件副本时（如 `blader/humanizer`），安装前移除该副本，使仓库安装为「技能」而不是 2 个子技能的「技能包」。
-- **技能更新**：详情「来源与更新」卡片显示仓库、分支、版本、最近检查状态；「检查更新」通过 GitHub 原子订阅（`commits/<branch>.atom`）取最新提交 SHA 判断基线/可更新；「更新到最新」先确认，下载 codeload zip 到 `vault/_staging/` 校验后把旧目录备份到 `<workspace>/_archive/pack-backups/` 再替换、重扫并恢复挂载；设置页可后台批量扫描全部官方来源技能（事件推送进度）。
+- **技能更新与回滚**：详情「来源与更新」卡片显示仓库、分支、版本、最近检查状态；「检查更新」通过 GitHub 原子订阅（`commits/<branch>.atom`）取最新提交 SHA 判断基线/可更新；「更新到最新」先确认，再作为 `skill_update` 后台任务（网络通道串行、下载进度、可取消、失败自动退避重试 2 次）下载 codeload zip 到 `vault/_staging/` 校验后把旧目录备份到 `<workspace>/_archive/pack-backups/<slug>-<时间戳>`（并写旁车 `<name>.json` 记录版本）再替换、强制重扫并恢复挂载。左侧列表头部在存在可更新技能时显示「全部更新 (N)」，确认后为每个可更新技能入队一个 `skill_update` 任务。卡片底部「历史备份」列出最近备份（时间、版本、来源标签），每条可「回滚」：确认后先备份当前版本（`reason=rollback`）再把所选备份替换回 `vault/_packs/<slug>` 并重扫，`packs.version` 恢复为备份记录版本，状态置回可更新（可再次更新回来）。设置页可后台批量扫描全部官方来源技能（事件推送进度）。
 - **应用自更新**（默认全部关闭）：设置中填写更新源仓库 `owner/repo`；「启动后空闲时自动检查更新」默认 **关**，间隔可选每次启动/1/3/7/14/30 天；「发现新版本后自动下载安装包」默认 **关**。自动检查只在 UI 就绪并空闲 5 秒后由前端触发，后端不阻塞启动；GitHub API 限流（403/429）时自动回退读取 GitHub Release 页面与 expanded_assets 资产列表，断网/无 Release 静默记录并显示可读状态。下载资产仅允许 `https://` 且 host ∈ {github.com, objects.githubusercontent.com, api.github.com}，保存到 `<data_dir>/updates/`；安装仅在确认后启动隐藏 PowerShell 助手，等待当前 PID 退出后把 `.exe` 安装器静默装到当前目录并保留 `data/`。
 
 ### 工作台
@@ -229,7 +230,7 @@ npm run dev   # http://127.0.0.1:1420
 
 ## 平台支持
 
-- **V1.3.2 官方支持**：Windows 10/11 x64。
+- **V1.3.3 官方支持**：Windows 10/11 x64。
 - Rust 代码为 Unix 保留了符号链接分支以维持可编译性，但 macOS / Linux 未做构建与验收，不在 V1 承诺范围内。
 
 ## 从源码构建发布产物
@@ -248,8 +249,8 @@ npm run verify:release
 产物位置：
 
 - `src-tauri/target/release/skillmanager.exe`
-- `src-tauri/target/release/bundle/nsis/SkillManager_1.3.2_x64-setup.exe`
-- `release/portable/SkillManager_1.3.2_x64-portable.zip`（解压得到 `skillmanager.exe` + `WebView2Loader.dll` + `README-PORTABLE.txt` 三个散文件）与 `release/portable/SHA256SUMS.txt`
+- `src-tauri/target/release/bundle/nsis/SkillManager_1.3.3_x64-setup.exe`
+- `release/portable/SkillManager_1.3.3_x64-portable.zip`（解压得到 `skillmanager.exe` + `WebView2Loader.dll` + `README-PORTABLE.txt` 三个散文件）与 `release/portable/SHA256SUMS.txt`
 
 > 发布构建可通过编译期环境变量 `SKILLMANAGER_UPDATE_REPO` 写入应用默认更新源（GitHub Actions 使用 `${{ github.repository }}`）；当前仓库发布的 Windows 构建默认指向 `divemeow/skillmanager`，用户仍可在「设置 → 应用更新」中修改。
 
@@ -318,16 +319,17 @@ tree_view: rows=1, collapsedHint=true (子技能目录默认折叠)
 UI_BENCH_OK rows_mounted_max=22 avg_fps=59.0 p95_frame_ms=16.8 long_tasks=0 (timer-lag>100ms) tree_rows=1
 ```
 
-### 6. 发布产物与真实 `.exe` E2E（V1.3.2）
+### 6. 发布产物与真实 `.exe` E2E（V1.3.3）
 
 ```text
 # npm run tauri build && npm run package:portable && npm run verify:release
-skillmanager.exe                          12,550,656 bytes
-SkillManager_1.3.2_x64-setup.exe          6,260,899 bytes (NSIS，自动包含 WebView2Loader.dll)
-SkillManager_1.3.2_x64-portable.zip       5,624,554 bytes (exe + WebView2Loader.dll + README-PORTABLE.txt)
-RELEASE_CHAIN_OK version=1.3.2 ... dynamic_webview2_loader=true installer=...\SkillManager_1.3.2_x64-setup.exe
+skillmanager.exe                          12,612,608 bytes
+SkillManager_1.3.3_x64-setup.exe          6,279,547 bytes (NSIS，自动包含 WebView2Loader.dll)
+SkillManager_1.3.3_x64-portable.zip       5,649,765 bytes (exe + WebView2Loader.dll + README-PORTABLE.txt)
+RELEASE_CHAIN_OK version=1.3.3 ... dynamic_webview2_loader=true installer=...\SkillManager_1.3.3_x64-setup.exe
 ```
 
+- **V1.3.3 真实 exe 验证（2026-12-24，隔离安装目录 + WebView2 CDP；`VERIFY_133_OK`）**：版本 `1.3.3`；为 `humanizer` 预置一份历史备份（旁车版本 `main@rollback133` + 内容标记）后，概览「历史备份」列出该备份（「更新前备份」标签）；点击「回滚」弹出确认（说明当前版本会先备份、替换后重扫且挂载不变），确认后本地通道 `skill_rollback` 任务成功：toast「已回滚」、概览版本刷新为 `main@rollback133`、`SKILL.md` 命中备份内容标记、回滚前版本生成 `rollback` 安全备份（版本留空）、被消费的备份不再列出；「后台任务」面板显示「回滚技能版本」。随后在隔离数据库把 `agent-skills` 标记为可更新（`update_available`）并刷新：`FilterCounts.updates=1`，左侧出现「全部更新 (1)」按钮；点击后必须先确认（取消不会创建任务），确认后入队 1 个 `skill_update` 任务（`network` 通道、`maxRetries=2`）并打开「后台任务」面板（显示「更新技能」），在面板点击「取消」后任务变为 `cancelled` 且 hint 为「已清理未完成的临时文件，技能库未被修改。」
 - **V1.3.2 真实 exe 验证（2026-12-24，隔离安装目录 + WebView2 CDP；`VERIFY_132_OK`）**：左侧仅「全部 / 已挂载」两个筛选、无「有风险」，`全部分类` 下拉左对齐（距侧栏 12px）；导入来源链接后左侧条目名称下方显示 `cli/cli\gh`；技能包概览显示「技能包（拥有 15 个子技能）」且旧「一个顶层技能…」与冗长横幅已删除；名称与来源仓库链接均有复制按钮并成功提示；设置含「自动扫描更新」（默认关，开启后间隔数字输入 3→7 天持久化）、「挂载目标 → 手动添加目录… / 自动扫描」、「分类管理」、「系统集成」（托盘/自启开关默认关）；后台 `agent_scan` 任务发现 8 个候选并仅经用户点击「添加」后新增 1 个挂载目标；分类新增/重命名/删除同步到侧栏分类下拉；开机自启写入/删除 `HKCU\…\Run\SkillManager = "<exe>" --hidden`；顶栏「后台任务」面板列出 `agent_scan` 任务；探查面板为单行下拉（9 个目录选项）+「扫描」按钮；`keep_tray` 开启后向主窗口发送 WM_CLOSE 进程存活且主窗口隐藏；`--hidden` 启动进程存活且无可见主窗口（仅托盘）。
 
 - **后台安装任务与 GitHub 仓库解析真实 exe 验证（2026-12-23，隔离安装目录 + WebView2 CDP + 系统代理）**：界面流程——「安装技能 → GitHub 链接」输入 `vercel-labs/agent-skills` 与 `blader/humanizer` 两条链接，点击「后台安装 2 个」后对话框立即关闭并弹出「安装任务」面板，页面可交互；取消排队中的 humanizer 任务立即变为已取消；vercel 任务显示阶段/进度并成功安装为**技能包 · 9 子技能**，侧栏刷新出现 `agent-skills`。随后通过同一 exe 的 IPC 为其余参考仓库创建任务：`mattpocock/skills` → 技能包 `skills`（39 子技能）；`addyosmani/agent-skills` → 技能包 `addyosmani-agent-skills`（26 子技能，自动 `owner-` 前缀避开与 vercel 的同名目录冲突）；`blader/humanizer` → **技能** `humanizer`（1 子技能，根 SKILL.md 重复副本已去重）；`supabase/agent-skills` → 技能包 `supabase-agent-skills`（2 子技能）；无 SKILL.md 的仓库（`divemeow/skillmanager`）→ 失败并提示「仓库 … 中没有找到 SKILL.md …」及手动安装引导，`hint` 明确「SkillManager 只检测依赖，不会自动安装任何依赖」（`REPO_CHECK_OK`）。
@@ -355,13 +357,13 @@ RELEASE_CHAIN_OK version=1.3.2 ... dynamic_webview2_loader=true installer=...\Sk
 
 ## 文档
 
-- [`SPEC.md`](SPEC.md) — 唯一真实数据源：架构、契约、性能、UI、安全、验收命令与 V1.1.0/V1.2.0/V1.3.0/V1.3.1/V1.3.2 增量规格 §13/§14/§15/§16/§17
+- [`SPEC.md`](SPEC.md) — 唯一真实数据源：架构、契约、性能、UI、安全、验收命令与 V1.1.0/V1.2.0/V1.3.0/V1.3.1/V1.3.2/V1.3.3 增量规格 §13/§14/§15/§16/§17/§18
 - [`DIAGNOSIS.md`](DIAGNOSIS.md) — 旧版现状诊断与架构决策依据
 - [`AGENTS.md`](AGENTS.md) — 给 AI 协作者的落地页
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) · [`SECURITY.md`](SECURITY.md) · [`CHANGELOG.md`](CHANGELOG.md)
 - [`.github/rulesets/`](.github/rulesets/README.md) — 文件化的分支保护规则集
 
-## 非目标（V1.3.2）
+## 非目标（V1.3.3）
 
 随包捆绑或自动安装 Python/Node 运行时、技能脚本执行、语义/向量检索、内置 LLM API Key 或自动上传技能内容、macOS/Linux 官方支持。理由与后续路径见 `SPEC.md §3`、`§10` 与 `§13`。
 

@@ -491,9 +491,9 @@ describe("app store golden paths (mock backend)", () => {
     await store.getState().checkAppUpdate();
     const info = store.getState().appUpdate;
     expect(info?.status).toBe("update_available");
-    expect(info?.latestVersion).toBe("1.3.3");
+    expect(info?.latestVersion).toBe("1.3.4");
 
-    await store.getState().downloadAppUpdate("SkillManager_1.3.3_x64-setup.exe");
+    await store.getState().downloadAppUpdate("SkillManager_1.3.4_x64-setup.exe");
     const downloadStarted = Date.now();
     while (
       !store.getState().appUpdate?.downloadedPath &&
@@ -501,25 +501,98 @@ describe("app store golden paths (mock backend)", () => {
     ) {
       await new Promise((resolve) => setTimeout(resolve, 15));
     }
-    expect(store.getState().appUpdate?.downloadedPath).toContain("SkillManager_1.3.3_x64-setup.exe");
+    expect(store.getState().appUpdate?.downloadedPath).toContain("SkillManager_1.3.4_x64-setup.exe");
     expect(store.getState().tasks.some((task) => task.taskType === "app_update_download" && task.status === "succeeded")).toBe(true);
     await store.getState().installAppUpdate();
     expect(store.getState().toasts.at(-1)?.title).toContain("正在退出并安装更新");
   });
 
-  it("checks and updates a skill from its official GitHub source", async () => {
+  it("checks and updates a skill through the unified task queue, then rolls back from history", async () => {
     const store = await freshStore();
     await store.getState().init();
+    const waitFor = async (predicate: () => boolean, timeout = 5000) => {
+      const started = Date.now();
+      while (Date.now() - started < timeout) {
+        if (predicate()) return;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      throw new Error("等待技能任务超时");
+    };
     await store.getState().selectPack("superpowers");
     await store.getState().checkSkillUpdate("superpowers");
     expect(store.getState().detail?.update?.status).toBe("update_available");
     expect(store.getState().packs.find((p) => p.slug === "superpowers")?.updateAvailable).toBe(true);
+    expect(store.getState().counts.updates).toBeGreaterThanOrEqual(1);
 
     await store.getState().updateSkill("superpowers");
-    const next = store.getState();
-    expect(next.detail?.update?.status).toBe("up_to_date");
-    expect(next.packs.find((p) => p.slug === "superpowers")?.updateAvailable).toBe(false);
-    expect(next.toasts.at(-1)?.title).toContain("已更新");
-    expect(next.detail?.pack.version).toContain("@9f8e7d6");
+    const task = store.getState().tasks.find((item) => item.taskType === "skill_update");
+    expect(task?.source).toBe("superpowers");
+    expect(task?.lane).toBe("network");
+    expect(store.getState().toasts.at(-1)?.title).toContain("加入后台任务");
+
+    await waitFor(() =>
+      store
+        .getState()
+        .tasks.some(
+          (item) =>
+            item.taskType === "skill_update" &&
+            item.source === "superpowers" &&
+            item.status === "succeeded",
+        ),
+    );
+    await waitFor(() => store.getState().detail?.update?.status === "up_to_date");
+    expect(store.getState().packs.find((p) => p.slug === "superpowers")?.updateAvailable).toBe(false);
+    expect(store.getState().toasts.some((item) => item.title.includes("已更新"))).toBe(true);
+    expect(store.getState().detail?.pack.version).toContain("@9f8e7d6");
+    await waitFor(() => store.getState().skillBackups.length === 1);
+    const backup = store.getState().skillBackups[0];
+    expect(backup.version).toBe("main@c2e7d01");
+    expect(backup.reason).toBe("update");
+
+    // Rolling back restores the previous version and keeps a safety copy of the replaced one.
+    await store.getState().rollbackSkill("superpowers", backup.name);
+    const rollbackTask = store.getState().tasks.find((item) => item.taskType === "skill_rollback");
+    expect(rollbackTask?.lane).toBe("local");
+    await waitFor(() =>
+      store
+        .getState()
+        .tasks.some((item) => item.taskType === "skill_rollback" && item.status === "succeeded"),
+    );
+    await waitFor(() => store.getState().detail?.update?.status === "update_available");
+    expect(store.getState().toasts.some((item) => item.title.includes("已回滚"))).toBe(true);
+    expect(store.getState().detail?.pack.version).toBe("main@c2e7d01");
+    await waitFor(() => store.getState().skillBackups.some((item) => item.reason === "rollback"));
+    const safety = store.getState().skillBackups.find((item) => item.reason === "rollback");
+    expect(safety?.version).toContain("@9f8e7d6");
+  });
+
+  it("enqueues one background update task per updatable skill via batch update", async () => {
+    const store = await freshStore();
+    await store.getState().init();
+    const waitFor = async (predicate: () => boolean, timeout = 5000) => {
+      const started = Date.now();
+      while (Date.now() - started < timeout) {
+        if (predicate()) return;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      throw new Error("等待批量更新任务超时");
+    };
+    expect(store.getState().counts.updates).toBeGreaterThanOrEqual(1);
+    expect(await store.getState().startAllSkillUpdates()).toBe(true);
+    expect(store.getState().tasksOpen).toBe(true);
+    const tasks = store.getState().tasks.filter((item) => item.taskType === "skill_update");
+    expect(tasks.length).toBeGreaterThanOrEqual(1);
+    expect(tasks.every((item) => item.lane === "network" && item.source !== "")).toBe(true);
+    await waitFor(() =>
+      store
+        .getState()
+        .tasks.every((item) => item.taskType !== "skill_update" || item.status === "succeeded"),
+    );
+    await waitFor(() => store.getState().counts.updates === 0);
+    expect(store.getState().packs.every((p) => !p.updateAvailable)).toBe(true);
+
+    // With nothing left to update the command reports a readable error.
+    expect(await store.getState().startAllSkillUpdates()).toBe(false);
+    expect(store.getState().toasts.at(-1)?.title).toBe("批量更新技能失败");
   });
 });

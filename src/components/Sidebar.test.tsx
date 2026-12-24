@@ -89,4 +89,35 @@ describe("Sidebar virtualized top-level skill list", () => {
       expect(store.getState().toasts.at(-1)?.kind).toBe("success");
     });
   });
+
+  it("offers 全部更新 for updatable skills and enqueues tasks only after confirmation", async () => {
+    const store = await bootedStore();
+    render(
+      <>
+        <Sidebar />
+        <ConfirmDialog />
+      </>,
+    );
+    const updateAll = await screen.findByRole("button", { name: /全部更新 \d+ 个可更新技能/ });
+    fireEvent.click(updateAll);
+    expect(await screen.findByText(/更新全部 \d+ 个可更新技能？/)).toBeInTheDocument();
+    expect(store.getState().tasks.some((task) => task.taskType === "skill_update")).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: /^更新 \d+ 个技能$/ }));
+    await waitFor(() => {
+      expect(store.getState().tasksOpen).toBe(true);
+    });
+    const tasks = store.getState().tasks.filter((task) => task.taskType === "skill_update");
+    expect(tasks.length).toBeGreaterThanOrEqual(1);
+    await waitFor(
+      () => {
+        expect(
+          store
+            .getState()
+            .tasks.every((task) => task.taskType !== "skill_update" || task.status === "succeeded"),
+        ).toBe(true);
+      },
+      { timeout: 4000 },
+    );
+  });
 });

@@ -1100,6 +1100,10 @@ pub fn list_packs(
             .iter()
             .filter(|item| item.risk_level != "none")
             .count(),
+        updates: all_items
+            .iter()
+            .filter(|item| item.update_available)
+            .count(),
     };
     let categories = category_counts(conn)?;
 
@@ -2204,6 +2208,39 @@ pub fn remote_head(conn: &Connection, slug: &str) -> AppResult<(String, String)>
     Ok(row.unwrap_or_default())
 }
 
+/// Slugs whose last update check found a newer remote commit (V1.3.3 §18.2).
+pub fn list_updatable_slugs(conn: &Connection) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.slug FROM packs p JOIN pack_updates u ON u.pack_slug = p.slug
+         WHERE u.status = 'update_available' ORDER BY p.slug COLLATE NOCASE",
+    )?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn get_pack_version(conn: &Connection, slug: &str) -> AppResult<String> {
+    let version: Option<String> = conn
+        .query_row(
+            "SELECT version FROM packs WHERE slug = ?1",
+            params![slug],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(version.unwrap_or_default())
+}
+
+/// Version declared by the pack's root SKILL.md, used when a legacy backup has no sidecar metadata.
+pub fn get_pack_root_version(conn: &Connection, slug: &str) -> AppResult<String> {
+    let version: Option<String> = conn
+        .query_row(
+            "SELECT version FROM skills WHERE pack_slug = ?1 AND rel_dir = '.' LIMIT 1",
+            params![slug],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(version.unwrap_or_default())
+}
+
 pub fn get_app_update_latest(conn: &Connection) -> AppResult<Option<crate::models::AppUpdateInfo>> {
     Ok(meta_get(conn, "app_update_latest")?.and_then(|raw| serde_json::from_str(&raw).ok()))
 }
@@ -2476,6 +2513,41 @@ mod tests {
             .find(|item| item.name == "文档办公")
             .unwrap();
         assert_eq!(doc.count, 2);
+
+        // V1.3.3 §18.2: updatable count respects the search query; helpers back batch update/rollback.
+        assert_eq!(found.counts.updates, 0);
+        conn.execute("UPDATE packs SET version = '1.0.0' WHERE slug = 'docx'", [])
+            .unwrap();
+        assert_eq!(get_pack_version(&conn, "docx").unwrap(), "1.0.0");
+        save_pack_update(
+            &conn,
+            &crate::models::SkillUpdateInfo {
+                slug: "docx".into(),
+                status: "update_available".into(),
+                local_version: "1.0.0".into(),
+                remote_sha: "abc".into(),
+                remote_ref: "main".into(),
+                checked_at: "now".into(),
+                message: String::new(),
+                official_url: String::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            list_updatable_slugs(&conn).unwrap(),
+            vec!["docx".to_string()]
+        );
+        assert_eq!(
+            list_packs(&conn, &query(&["claude"]), &agents)
+                .unwrap()
+                .counts
+                .updates,
+            1
+        );
+        assert_eq!(
+            list_packs(&conn, &short, &agents).unwrap().counts.updates,
+            0
+        );
     }
 
     #[test]

@@ -15,8 +15,8 @@ use crate::install::{
     effective_root, extract_zip_filtered, find_first_skill_md, unique_staging_dir,
 };
 use crate::models::{
-    AppUpdateAsset, AppUpdateInfo, AutoUpdateResult, SkillUpdateInfo, SkillUpdateResult,
-    SourceProbeResult,
+    AppUpdateAsset, AppUpdateInfo, AutoUpdateResult, SkillBackup, SkillUpdateInfo,
+    SkillUpdateResult, SourceProbeResult,
 };
 use crate::paths::{is_under, Workspace};
 use crate::state::AppStateInner;
@@ -684,11 +684,32 @@ pub fn prepare_skill_update(
     workspace: &Workspace,
     source: &PackSource,
 ) -> AppResult<PreparedSkillUpdate> {
+    prepare_skill_update_with(workspace, source, &|_| {}, &|_, _| true, &|| false)
+}
+
+/// Like `prepare_skill_update`, but reports phases (`check` / `download` / `extract`), streams
+/// download progress (returning `false` aborts the transfer) and honours cancellation between
+/// phases. Every failure path cleans up the staging directory.
+pub fn prepare_skill_update_with(
+    workspace: &Workspace,
+    source: &PackSource,
+    on_phase: &dyn Fn(&str),
+    on_download: &dyn Fn(u64, Option<u64>) -> bool,
+    is_cancelled: &dyn Fn() -> bool,
+) -> AppResult<PreparedSkillUpdate> {
+    let cancelled = || AppError::new(crate::error::codes::CANCELLED, "已取消更新");
     if source.owner.is_empty() || source.repo_slug.is_empty() {
         return Err(AppError::invalid("该技能没有登记官方来源仓库，无法更新"));
     }
+    if is_cancelled() {
+        return Err(cancelled());
+    }
+    on_phase("check");
     let (remote_sha, branch) = fetch_remote_head(&source.owner, &source.repo_slug, &source.branch)
         .map_err(|e| AppError::io(format!("检查远端版本失败：{e}")))?;
+    if is_cancelled() {
+        return Err(cancelled());
+    }
     let staging = unique_staging_dir(workspace, &format!("update-{}", source.slug))?;
     let zip_path = staging.join("package.zip");
     let url = format!(
@@ -697,10 +718,26 @@ pub fn prepare_skill_update(
         encode_segment(&source.repo_slug),
         encode_segment(&branch)
     );
-    if let Err(err) = download_url_to_file(&url, &zip_path, MAX_SKILL_ZIP_BYTES, 15, 90) {
+    on_phase("download");
+    if let Err(err) = download_url_to_file_with(
+        &url,
+        &zip_path,
+        MAX_SKILL_ZIP_BYTES,
+        15,
+        90,
+        |done, total| on_download(done, total) && !is_cancelled(),
+    ) {
         let _ = std::fs::remove_dir_all(&staging);
+        if err.code == crate::error::codes::CANCELLED || is_cancelled() {
+            return Err(cancelled());
+        }
         return Err(err);
     }
+    if is_cancelled() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(cancelled());
+    }
+    on_phase("extract");
     let extracted = staging.join("extracted");
     let subpath = source.subpath.trim();
     let extract_result = extract_zip_filtered(
@@ -733,6 +770,10 @@ pub fn prepare_skill_update(
         let _ = std::fs::remove_dir_all(&staging);
         return Err(AppError::path_escape("更新内容越出了暂存目录，已拒绝"));
     }
+    if is_cancelled() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(cancelled());
+    }
     Ok(PreparedSkillUpdate {
         staging,
         content: canonical_content,
@@ -754,30 +795,18 @@ pub fn apply_skill_update(
     if !is_under(&dest, &workspace.packs_dir) {
         return Err(AppError::path_escape("技能目录越过了 vault/_packs"));
     }
-    let backup_root = workspace.root.join("_archive").join("pack-backups");
-    std::fs::create_dir_all(&backup_root)?;
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let mut backup = backup_root.join(format!("{slug}-{stamp}"));
-    if backup.exists() {
-        let millis = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        backup = backup_root.join(format!("{slug}-{stamp}-{millis}"));
-    }
-    std::fs::rename(&dest, &backup).map_err(|e| {
-        AppError::io(format!(
-            "无法备份现有技能目录（可能被占用）：{}（{e}）",
-            dest.display()
-        ))
-    })?;
+    let previous_version = db::get_pack_version(conn, slug)?;
+    let backup = backup_pack_dir(workspace, &dest, slug, &previous_version, "update")?;
     if let Err(err) = std::fs::rename(&prepared.content, &dest) {
         let _ = std::fs::rename(&backup, &dest);
         return Err(AppError::io(format!("替换技能目录失败，已回滚：{err}")));
     }
     prepared.cleanup();
 
-    let fps = db::get_fingerprints(conn)?;
+    // The replaced directory must always be rescanned, even when the new content happens to
+    // produce the same fingerprint (identical file sizes + mtimes, e.g. zip timestamps).
+    let mut fps = db::get_fingerprints(conn)?;
+    fps.remove(slug);
     let outcome = crate::scanner::scan_packs(&workspace.packs_dir, &fps, false, |_| {})?;
     db::apply_scan(conn, &outcome, false)?;
     let warnings = crate::mounts::reconcile_mounts(conn, agents, &workspace.packs_dir)?;
@@ -815,6 +844,252 @@ pub fn apply_skill_update(
             format!("已更新 {slug}，旧版本已备份")
         } else {
             format!("已更新 {slug}；注意：{}", warnings.join("；"))
+        },
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Skill backups and rollback (V1.3.3 §18.3)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupMeta {
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    created_at: String,
+}
+
+fn backup_root(workspace: &Workspace) -> PathBuf {
+    workspace.root.join("_archive").join("pack-backups")
+}
+
+/// Parses the `<YYYYMMDD>-<HHMMSS>[-<millis>]` suffix of a backup directory name.
+fn backup_created_at(suffix: &str) -> Option<String> {
+    let parts: Vec<&str> = suffix.split('-').collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        return None;
+    }
+    let date = parts[0];
+    let time = parts[1];
+    if date.len() != 8 || !date.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if time.len() != 6 || !time.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if let Some(millis) = parts.get(2) {
+        if millis.is_empty() || !millis.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    Some(format!(
+        "{}-{}-{} {}:{}:{}",
+        &date[0..4],
+        &date[4..6],
+        &date[6..8],
+        &time[0..2],
+        &time[2..4],
+        &time[4..6]
+    ))
+}
+
+/// Moves `dest` into `<workspace>/_archive/pack-backups/<slug>-<stamp>[-<millis>]` and writes a
+/// best-effort sidecar `<name>.json` recording the version and reason for later rollback.
+fn backup_pack_dir(
+    workspace: &Workspace,
+    dest: &Path,
+    slug: &str,
+    version: &str,
+    reason: &str,
+) -> AppResult<PathBuf> {
+    let root = backup_root(workspace);
+    std::fs::create_dir_all(&root)?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let mut name = format!("{slug}-{stamp}");
+    if root.join(&name).exists() {
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        name = format!("{slug}-{stamp}-{millis}");
+    }
+    let backup = root.join(&name);
+    std::fs::rename(dest, &backup).map_err(|e| {
+        AppError::io(format!(
+            "无法备份现有技能目录（可能被占用）：{}（{e}）",
+            dest.display()
+        ))
+    })?;
+    let meta = BackupMeta {
+        slug: slug.to_string(),
+        version: version.to_string(),
+        reason: reason.to_string(),
+        created_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&meta) {
+        let _ = std::fs::write(root.join(format!("{name}.json")), json);
+    }
+    Ok(backup)
+}
+
+fn read_backup_meta(root: &Path, name: &str) -> Option<BackupMeta> {
+    let raw = std::fs::read_to_string(root.join(format!("{name}.json"))).ok()?;
+    serde_json::from_str::<BackupMeta>(&raw).ok()
+}
+
+/// Lists backups for `slug`, newest first. Only directories with the timestamp suffix are
+/// returned; anything else (including sidecar `.json` files) is ignored.
+pub fn list_skill_backups(workspace: &Workspace, slug: &str) -> AppResult<Vec<SkillBackup>> {
+    crate::paths::validate_mount_name(slug)?;
+    let root = backup_root(workspace);
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let prefix = format!("{slug}-");
+    let mut found: Vec<(String, SkillBackup)> = Vec::new();
+    for entry in std::fs::read_dir(&root)? {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(suffix) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Some(created_at) = backup_created_at(suffix) else {
+            continue;
+        };
+        let meta = read_backup_meta(&root, &name);
+        found.push((
+            suffix.to_string(),
+            SkillBackup {
+                name: name.clone(),
+                slug: slug.to_string(),
+                path: crate::paths::simplify_path(&entry.path()),
+                created_at,
+                version: meta.as_ref().map(|m| m.version.clone()).unwrap_or_default(),
+                reason: meta
+                    .as_ref()
+                    .map(|m| m.reason.clone())
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| "update".to_string()),
+            },
+        ));
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(found.into_iter().map(|(_, item)| item).collect())
+}
+
+/// Resolves a backup name (or the newest backup when `backup` is `None`) to a validated directory
+/// inside `<workspace>/_archive/pack-backups/`.
+pub fn resolve_skill_backup(
+    workspace: &Workspace,
+    slug: &str,
+    backup: Option<&str>,
+) -> AppResult<(PathBuf, SkillBackup)> {
+    let backups = list_skill_backups(workspace, slug)?;
+    let chosen = match backup.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => backups
+            .into_iter()
+            .find(|item| item.name == name)
+            .ok_or_else(|| AppError::not_found(format!("未找到备份：{name}")))?,
+        None => backups
+            .into_iter()
+            .next()
+            .ok_or_else(|| AppError::not_found(format!("技能 {slug} 还没有可回滚的历史备份")))?,
+    };
+    let root = backup_root(workspace);
+    let canonical_root = std::fs::canonicalize(&root).unwrap_or(root);
+    let path = std::fs::canonicalize(canonical_root.join(&chosen.name))
+        .map_err(|_| AppError::not_found(format!("备份目录不存在：{}", chosen.name)))?;
+    if !is_under(&path, &canonical_root) {
+        return Err(AppError::path_escape("备份路径越出了 pack-backups 目录"));
+    }
+    if !path.is_dir() {
+        return Err(AppError::invalid(format!("备份不是目录：{}", chosen.name)));
+    }
+    Ok((path, chosen))
+}
+
+/// Restores a backup into `vault/_packs/<slug>` after backing up the current version (so the
+/// rollback itself can be undone by rolling forward). Caller holds the core lock.
+pub fn apply_skill_rollback(
+    conn: &mut Connection,
+    workspace: &Workspace,
+    agents: &[AgentDef],
+    slug: &str,
+    backup: Option<&str>,
+) -> AppResult<SkillUpdateResult> {
+    let (backup_path, chosen) = resolve_skill_backup(workspace, slug, backup)?;
+    let dest = std::fs::canonicalize(workspace.packs_dir.join(slug))
+        .map_err(|_| AppError::not_found(format!("技能目录不存在：{slug}")))?;
+    if !is_under(&dest, &workspace.packs_dir) {
+        return Err(AppError::path_escape("技能目录越过了 vault/_packs"));
+    }
+    let current_version = db::get_pack_version(conn, slug)?;
+    let safety = backup_pack_dir(workspace, &dest, slug, &current_version, "rollback")?;
+    if let Err(err) = std::fs::rename(&backup_path, &dest) {
+        let _ = std::fs::rename(&safety, &dest);
+        return Err(AppError::io(format!(
+            "用备份替换技能目录失败，已还原当前版本：{err}"
+        )));
+    }
+    let _ = std::fs::remove_file(backup_root(workspace).join(format!("{}.json", chosen.name)));
+
+    // The replaced directory must always be rescanned, even when the new content happens to
+    // produce the same fingerprint (identical file sizes + mtimes, e.g. zip timestamps).
+    let mut fps = db::get_fingerprints(conn)?;
+    fps.remove(slug);
+    let outcome = crate::scanner::scan_packs(&workspace.packs_dir, &fps, false, |_| {})?;
+    db::apply_scan(conn, &outcome, false)?;
+    let warnings = crate::mounts::reconcile_mounts(conn, agents, &workspace.packs_dir)?;
+    let restored_version = if !chosen.version.trim().is_empty() {
+        chosen.version.clone()
+    } else {
+        db::get_pack_root_version(conn, slug)?
+    };
+    conn.execute(
+        "UPDATE packs SET version = ?1 WHERE slug = ?2",
+        rusqlite::params![restored_version, slug],
+    )?;
+    if let Some(mut info) = db::get_pack_update(conn, slug)? {
+        if !info.remote_sha.trim().is_empty() {
+            info.status = "update_available".to_string();
+            info.local_version = restored_version.clone();
+            info.checked_at = now_string();
+            info.message = format!(
+                "已回滚到备份 {}（{}）；可再次更新到最新提交",
+                chosen.name, chosen.created_at
+            );
+            db::save_pack_update(conn, &info)?;
+        }
+    }
+    let sub_skills: i64 = conn.query_row(
+        "SELECT skill_count FROM packs WHERE slug = ?1",
+        rusqlite::params![slug],
+        |row| row.get(0),
+    )?;
+    let message = format!(
+        "已回滚 {slug} 到 {} 的备份；回滚前版本已备份到 {}",
+        chosen.created_at,
+        safety.display()
+    );
+    Ok(SkillUpdateResult {
+        slug: slug.to_string(),
+        backup_path: safety.to_string_lossy().to_string(),
+        sub_skills: sub_skills.max(0) as usize,
+        message: if warnings.is_empty() {
+            message
+        } else {
+            format!("{message}；注意：{}", warnings.join("；"))
         },
     })
 }
@@ -1583,5 +1858,99 @@ mod tests {
         assert_eq!(info.status, "not_configured");
         let bad = check_app_update_remote("bad repo", "1.1.0");
         assert_eq!(bad.status, "error");
+    }
+
+    #[test]
+    fn backup_names_parse_and_list_in_reverse_time_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let packs = root.join("vault").join("_packs");
+        std::fs::create_dir_all(packs.join("demo")).unwrap();
+        let workspace = Workspace {
+            root: root.clone(),
+            packs_dir: std::fs::canonicalize(&packs).unwrap(),
+        };
+        assert!(list_skill_backups(&workspace, "demo").unwrap().is_empty());
+
+        let backups = root.join("_archive").join("pack-backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        for name in [
+            "demo-20261224-100000",
+            "demo-20261224-100000-250",
+            "demo-20261224-090000",
+            "demo-20261223-235959",
+            "demo-extra-20261224-100000",
+            "other-20261224-100000",
+        ] {
+            std::fs::create_dir_all(backups.join(name)).unwrap();
+        }
+        std::fs::write(backups.join("demo-20261224-100000.json"), "not json").unwrap();
+        std::fs::write(
+            backups.join("demo-20261224-090000.json"),
+            r#"{"slug":"demo","version":"1.2.0","reason":"rollback","createdAt":"2026-12-24 09:00:00"}"#,
+        )
+        .unwrap();
+
+        let listed = list_skill_backups(&workspace, "demo").unwrap();
+        let names: Vec<&str> = listed.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "demo-20261224-100000-250",
+                "demo-20261224-100000",
+                "demo-20261224-090000",
+                "demo-20261223-235959",
+            ]
+        );
+        assert_eq!(listed[0].created_at, "2026-12-24 10:00:00");
+        assert_eq!(listed[0].reason, "update");
+        assert_eq!(listed[0].version, "");
+        assert_eq!(listed[2].version, "1.2.0");
+        assert_eq!(listed[2].reason, "rollback");
+
+        assert_eq!(
+            resolve_skill_backup(&workspace, "demo", Some("missing"))
+                .unwrap_err()
+                .code,
+            crate::error::codes::NOT_FOUND
+        );
+        assert_eq!(
+            resolve_skill_backup(&workspace, "demo", Some("../other-20261224-100000"))
+                .unwrap_err()
+                .code,
+            crate::error::codes::NOT_FOUND
+        );
+        assert_eq!(
+            list_skill_backups(&workspace, "../demo").unwrap_err().code,
+            crate::error::codes::INVALID_MOUNT_NAME
+        );
+        let (path, picked) = resolve_skill_backup(&workspace, "demo", None).unwrap();
+        assert_eq!(picked.name, "demo-20261224-100000-250");
+        assert!(is_under(&path, &backups));
+    }
+
+    #[test]
+    fn backup_pack_dir_moves_directory_and_writes_sidecar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let packs = root.join("vault").join("_packs");
+        let dest = packs.join("demo");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("SKILL.md"), "# demo\n").unwrap();
+        let workspace = Workspace {
+            root: root.clone(),
+            packs_dir: std::fs::canonicalize(&packs).unwrap(),
+        };
+        let backup = backup_pack_dir(&workspace, &dest, "demo", "main@abc1234", "update").unwrap();
+        assert!(!dest.exists());
+        assert!(backup.join("SKILL.md").is_file());
+        let listed = list_skill_backups(&workspace, "demo").unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].version, "main@abc1234");
+        assert_eq!(listed[0].reason, "update");
+        assert_eq!(
+            listed[0].name,
+            backup.file_name().unwrap().to_string_lossy()
+        );
     }
 }

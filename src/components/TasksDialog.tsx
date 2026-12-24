@@ -20,6 +20,8 @@ const TERMINAL = new Set(["succeeded", "failed", "cancelled"]);
 const TYPE_LABEL: Record<string, string> = {
   install: "安装技能 / 技能包",
   skill_update_scan: "扫描技能更新",
+  skill_update: "更新技能",
+  skill_rollback: "回滚技能版本",
   app_update_download: "下载应用更新",
   agent_scan: "扫描挂载目标",
   probe_scan: "探查内置技能",
@@ -219,12 +221,12 @@ export default function TasksDialog() {
             </span>
           </span>
         }
-        description="GitHub 安装、技能更新扫描、应用更新下载在低频网络通道串行执行；挂载目标与内置技能扫描在本地通道并行执行。关闭此窗口不会中断任务，进度与结果会保留在这里。"
+        description="GitHub 安装、技能更新扫描、单个/批量技能更新与应用更新下载在网络通道串行执行；挂载目标扫描、内置技能探查与版本回滚在本地通道并行执行。关闭此窗口不会中断任务，进度与结果会保留在这里。"
       >
         {tasks.length === 0 ? (
           <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border bg-background/35 px-4 py-8 text-center text-[12.5px] leading-relaxed text-muted-foreground">
             <PackagePlus className="size-5 text-muted-foreground/70" aria-hidden="true" />
-            暂无后台任务。GitHub 链接安装、自动扫描更新、应用更新下载与目录扫描都会出现在这里，可查看进度、取消或重试。
+            暂无后台任务。GitHub 链接安装、技能更新与回滚、自动扫描更新、应用更新下载与目录扫描都会出现在这里，可查看进度、取消或重试。
           </div>
         ) : (
           <div className="max-h-[58vh] space-y-2 overflow-y-auto pr-1">

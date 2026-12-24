@@ -152,6 +152,7 @@ pub struct FilterCounts {
     pub all: usize,
     pub enabled: usize,
     pub risk: usize,
+    pub updates: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -538,8 +539,8 @@ pub struct InstallResult {
     pub category: String,
 }
 
-/// Unified background task (V1.3.2 §17). `status` ∈ queued | running | succeeded | failed | cancelled.
-/// `task_type` ∈ install | skill_update_scan | app_update_download | agent_scan | probe_scan;
+/// Unified background task (V1.3.2 §17, V1.3.3 §18). `status` ∈ queued | running | succeeded | failed | cancelled.
+/// `task_type` ∈ install | skill_update_scan | skill_update | skill_rollback | app_update_download | agent_scan | probe_scan;
 /// `lane` ∈ network (serial) | local (parallel).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -724,6 +725,19 @@ pub struct SkillUpdateResult {
     pub backup_path: String,
     pub sub_skills: usize,
     pub message: String,
+}
+
+/// A historical copy of a skill directory under `<workspace>/_archive/pack-backups/` (V1.3.3 §18.3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillBackup {
+    pub name: String,
+    pub slug: String,
+    pub path: String,
+    pub created_at: String,
+    pub version: String,
+    /// `update` (backup taken before an update), `rollback` (backup taken before a rollback), or empty for legacy backups.
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
