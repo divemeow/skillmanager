@@ -26,6 +26,7 @@
 - `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；`cargo test` 95 passed / 0 failed / 2 ignored。
 - 发布产物：`skillmanager.exe` 12,612,608 bytes；`SkillManager_1.3.3_x64-setup.exe` 6,279,547 bytes（SHA-256 `68d5d335824d138ea76a266c79f2fa78357007942e7d2e3e5df743309b2563ce`）；`SkillManager_1.3.3_x64-portable.zip` 5,649,765 bytes（SHA-256 `4f2535f653555fadb5b837dddfbd82fe30c7c297ef63806ba0e624e191f72014`）；`RELEASE_CHAIN_OK version=1.3.3`；构建后 exe/安装器扫描无本机用户名路径。
 - 真实 release exe 隔离验证 `VERIFY_133_OK`：历史备份列表与「更新前备份」标签、回滚确认对话框、本地通道 `skill_rollback` 任务成功（toast、版本 `main@rollback133`、内容标记恢复、`rollback` 安全备份、消费的备份移除、任务面板「回滚技能版本」）；`FilterCounts.updates=1`、左侧「全部更新 (1)」确认流程、`skill_update` 任务入队（`network`、`maxRetries=2`）与面板取消（`cancelled` + 未修改技能库 hint）。
+- 本机 `D:\APP\SkillManager` 应用内更新实测（v1.3.2 → v1.3.3，`UPDATE_TEST_OK`）：经「设置 → 应用更新」检查到 v1.3.3、后台任务下载安装器并「退出并安装」静默升级；更新后 exe/界面版本均为 `1.3.3`，概览出现「历史备份」区域，`data/skillmanager.db` 保持 schema v4 与 7 个技能/技能包类型记录，技能库 1,319 个文件哈希全部不变。
 
 ## 1.3.2 - 2026-12-24
 
